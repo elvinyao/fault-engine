@@ -1,0 +1,94 @@
+{
+  "description": "Single source of truth for multi-agent path boundaries and automated verification hooks, adapted to the Fault Engine layout. The main session is not restricted.",
+  "protected_paths": [
+    "**/__snapshots__/**",
+    ".env",
+    ".env.*",
+    "**/.env",
+    "**/.env.*",
+    "**/*.pem",
+    "**/*.key",
+    "**/secrets/**"
+  ],
+  "agents": {
+    "pm": {
+      "description": "Project manager: owns PLAN.md, slice plans, and status summaries.",
+      "writable": [
+        "PLAN.md",
+        "docs/plans/**",
+        "docs/status/**"
+      ],
+      "denied": []
+    },
+    "architect": {
+      "description": "Architect: owns architecture docs, ADRs, design specs and plans, and architecture contract configs.",
+      "writable": [
+        "docs/architecture/**",
+        "docs/adr/**",
+        "docs/fault-patterns.md",
+        "docs/superpowers/**",
+        ".importlinter"
+      ],
+      "denied": []
+    },
+    "qa": {
+      "description": "QA engineer: owns tests (excluding snapshots), UT/IT specs, verification records and check scripts.",
+      "writable": [
+        "tests/**",
+        "docs/test-specs/**",
+        "docs/verification.md",
+        ".agent/check.sh",
+        ".agent/check-wheel.sh",
+        ".agent/wheel_smoke.py"
+      ],
+      "denied": [
+        "**/__snapshots__/**"
+      ]
+    },
+    "dev": {
+      "description": "Implementation engineer: owns source, examples, packaging, usage docs and KNOWN_ISSUES.md.",
+      "writable": [
+        "src/**",
+        "examples/**",
+        "pyproject.toml",
+        "uv.lock",
+        "README.md",
+        "docs/usage.md",
+        "docs/scenarios.md",
+        "docs/development.md",
+        "KNOWN_ISSUES.md"
+      ],
+      "denied": [
+        "tests/**",
+        "docs/adr/**"
+      ]
+    },
+    "reviewer": {
+      "description": "Read-only quality & architecture gatekeeper.",
+      "writable": [],
+      "denied": [
+        "**"
+      ]
+    },
+    "scribe": {
+      "description": "Dedicated session-log & handoff recorder.",
+      "writable": [
+        "docs/sessions/**"
+      ],
+      "denied": [
+        "docs/sessions/raw/**"
+      ]
+    }
+  },
+  "post_edit_verify": {
+    "enabled": false,
+    "disabled_reason": "AGENTS.md requires ruff and pytest to run in Docker via bash .agent/run.sh; this hook would run them on the host.",
+    "code_extensions": [
+      ".py"
+    ],
+    "characterization_test_dir": "tests/characterization",
+    "run_ruff": false,
+    "run_characterization_tests": false,
+    "timeout_seconds": 45
+  }
+}

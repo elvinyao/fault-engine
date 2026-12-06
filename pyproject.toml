@@ -38,6 +38,10 @@ select = ["E", "F", "I", "UP", "B", "ASYNC"]
 "tests/*.py" = ["ASYNC110"]
 # M0 spike scripts are kept as evidence, not product code.
 "spikes/**/*.py" = ["E741", "ASYNC109", "ASYNC230", "E501"]
+# Claude Code hooks/tools and their tests are ported from claude-template; long policy and
+# message strings are kept intact rather than re-wrapped.
+".claude/**/*.py" = ["E501"]
+"tests/hooks/*.py" = ["E501"]
 
 [tool.ty.environment]
 python-version = "3.12"

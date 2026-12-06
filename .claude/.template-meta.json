@@ -1,0 +1,26 @@
+{
+  "template_source": "https://github.com/elvinyao/claude-template",
+  "template_commit": "e8e9e88",
+  "last_sync_mode": "init (manual generic-core port)",
+  "local_exclude_enabled": false,
+  "updated_at_utc": "2026-12-06T00:00:00+00:00",
+  "ported": [
+    ".claude/agents (6, adapted)",
+    ".claude/hooks (8)",
+    ".claude/rules (00, 05, 10, 15, 25, 30, 50, 60; 01 added; 05/10/30 adapted)",
+    ".claude/skills (adr, domain-modeling, session-log, slice-workflow, state-machine-audit, test-case-design)",
+    ".claude/tools/run_with_env.py",
+    ".claude/settings.json (adapted allow rules)",
+    ".claude/agent-permissions.json (adapted paths; post_edit_verify disabled)",
+    ".claude/secrets-policy.json (admin + proxy groups)",
+    "docs/adr, docs/architecture templates, docs/playbooks/test-case-design.md, docs/test-specs templates, docs/sessions",
+    "tests/hooks/test_claude_hooks.py (adapted to this layout)"
+  ],
+  "not_ported": [
+    "bot-refactor-* skills and docs/playbooks/python-bot-refactor.md",
+    "test-data-prep skill, docs/test-data, templates/, rules 20 and 40",
+    "docs/inventory.md",
+    "CI workflows and CODEOWNERS"
+  ],
+  "update_note": "Do not run install_template.py --update here: it would overwrite the adapted files and re-add excluded skills. Diff against the template and merge by hand."
+}

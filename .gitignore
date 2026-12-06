@@ -7,3 +7,18 @@ __pycache__/
 htmlcov/
 dist/
 *.egg-info/
+
+# Claude Code personal/local files
+.claude/settings.local.json
+.claude/agent-memory-local/
+CLAUDE.local.md
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Raw hook event trails (keep .gitkeep; commit summarized logs in docs/sessions/*.md)
+docs/sessions/raw/*.jsonl

@@ -1,0 +1,9 @@
+# Known Issues (`KNOWN_ISSUES.md`)
+
+> **Rule**: Never silently fix discovered bugs inside an unrelated slice. Record them here with exact evidence so `pm` can schedule a dedicated `fix:` / `test:` slice. Environment-specific failures are recorded too, so they are not mistaken for regressions.
+
+| Issue ID | Discovered | By | Module / File | Observed Behavior | Expected Behavior | Impact / Severity | Scheduled Slice |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| KI-001 | 2026-12-06 | main session | `tests/test_boundaries.py::test_ipv6_wildcard_advertises_reachable_loopback` | Fails with `OSError: could not bind on any address out of [('::', ...)]` when the Docker network has no IPv6 (cloud sandbox). Fails identically on the unchanged baseline. | Passes where IPv6 is available; arguably should skip when `::` cannot be bound. | Low (environmental) | Unscheduled |
+| KI-002 | 2026-12-06 | main session | `tests/test_runtime_rollback.py::test_failed_cleanup_retains_resource_and_ownership_for_retry` | Intermittent `EADDRINUSE`: the second Runtime's ports are chosen with `free_port()` before the first Runtime binds its internal mitmproxy listener on an ephemeral port, which can take the same number. Passed 5/5 in isolation and in a later full run. | Port selection that cannot collide with ephemeral binds made during the test. | Low (flaky test, not product code) | SLICE-001 |
+| KI-003 | 2026-12-06 | main session | `.agent/check-wheel.sh` | The isolated wheel install uses `uv pip install --offline`. In a fresh uv cache populated only by `uv sync --locked`, resolution fails ("aiohttp was not found in the cache") because sync does not store index metadata. Warming the cache with one online `uv pip compile` of the exported requirements fixes it. | Check works from a fresh cache, or documents the warm-up step. | Low (fresh environments only) | Unscheduled |
