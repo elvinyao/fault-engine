@@ -276,7 +276,8 @@ async function profilesPage(main, life) {
         open.delete(name);
       }
     }
-    const boxes = profiles.filter((p) => p.name === selectedProfile).map(update);
+    // Spec §8: a row per profile, in file order; the current one is marked, not singled out.
+    const boxes = profiles.map(update);
     const shown = list.children;
     if (shown.length !== boxes.length || boxes.some((box, i) => shown[i] !== box)) {
       list.replaceChildren(...boxes);
@@ -304,7 +305,7 @@ async function profilesPage(main, life) {
       rows.set(p.name, r);
     }
     const isOpen = open.has(p.name);
-    r.box.className = `row ${isOpen ? "open" : ""}`;
+    r.box.className = `row ${isOpen ? "open" : ""} ${p.name === selectedProfile ? "current" : ""}`;
     replace(r.head, ...headOf(p, isOpen));
     if (isOpen) {
       if (!editors.has(p.name)) loadEditor(p.name);
@@ -343,12 +344,21 @@ async function profilesPage(main, life) {
       },
       state === "starting" ? "启动中…" : state === "stopping" ? "停止中…" : live ? "停止" : "启动",
     );
+    const current = p.name === selectedProfile;
     return [
       dot(state),
       h("strong", {}, p.name),
+      h("span", { class: "muted mono" }, p.modes.map((m) => m.port).join(", ")),
       h("span", { class: "muted" }, ({ running: "运行中", stopped: "未启动", exited: "已退出", starting: "启动中", stopping: "停止中" })[state] || state),
       p.valid ? null : h("span", { class: "bad-text", title: "配置文件有错误" }, "⚠"),
       spacer(),
+      current ? h("span", { class: "current-badge" }, "当前") : h("button", {
+        type: "button",
+        onclick: (e) => {
+          e.stopPropagation();
+          route(p.name);
+        },
+      }, "设为当前"),
       button,
       h("button", { type: "button", "aria-expanded": String(isOpen) }, isOpen ? "收起高级设置" : "高级设置"),
     ];
@@ -362,6 +372,8 @@ async function profilesPage(main, life) {
     } else if (p.status.state === "exited" && p.status.output) {
       out.push(h("div", { class: "error-box" }, h("div", {}, `exit ${p.status.exit_code}`), h("pre", { class: "code" }, p.status.output)));
     }
+    // How to connect: for the current profile, and for any row opened from the list.
+    if (p.name !== selectedProfile && !isOpen) return out;
     for (const mode of p.modes) {
       const forward = "forward" in mode;
       const endpoint = `http://127.0.0.1:${mode.port}`;

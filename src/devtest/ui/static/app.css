@@ -165,6 +165,8 @@ pre.code { background: var(--code-bg); border-radius: 6px; padding: 8px 10px; ma
 .list { display: flex; flex-direction: column; gap: 6px; }
 .row { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .row-head { display: flex; align-items: center; gap: 12px; padding: 10px 12px; cursor: pointer; }
+.row.current { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.current-badge { color: var(--accent); font-weight: 600; font-size: 0.875rem; }
 .chevron { color: var(--muted); width: 12px; }
 .row-body { border-top: 1px solid var(--line); padding: 12px; }
 .create textarea, .create select, .create input { margin-right: 4px; }

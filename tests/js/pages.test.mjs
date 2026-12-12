@@ -197,10 +197,11 @@ test("navigation prioritizes requests and configuration and keeps advanced pages
   assert.equal(env.byId.nav.querySelector("details").open, true);
 });
 
-test("profiles: selected row, connection, details, save, stop and a failed start", async () => {
+test("profiles: a row per profile, connection, details, save, stop and a failed start", async () => {
   await open("#/profiles");
   const row = main().querySelector(".row-head");
   assert.match(row.textContent, /a/);
+  assert.match(row.textContent, /18001/);
   assert.match(main().querySelector(".connection").textContent, /18001/);
   assert.ok(row.querySelector(".dot.ok"));
   assert.match(main().querySelector(".connection .command").textContent, /curl -i http:\/\/127\.0\.0\.1:18001/);
@@ -254,22 +255,40 @@ test("profiles: create from a template", async () => {
 
 test("workspace keeps a selected profile in browser storage and scopes the journal", async () => {
   const first = answer("GET", "/api/profiles")[1][0];
-  const second = { ...first, name: "b", rulesets: [] };
+  const second = { ...first, name: "b", rulesets: [], modes: [{ forward: true, port: 18002 }], status: { ...first.status, name: "b", state: "stopped" } };
   answerOverride = (method, url) => url === "/api/profiles" ? [200, [first, second]] : answer(method, url);
   try {
     await open("#/profiles");
     const picker = () => env.byId.workspace.querySelector("select");
+    const current = () => main().querySelector(".row.current .row-head strong").textContent;
     change(picker(), "b");
     await settle();
     assert.equal(JSON.parse(env.window.localStorage.getItem("devtest.profile")), "b");
-    assert.equal(all(".row-head").length, 1);
-    assert.match(all(".row-head")[0].textContent, /b/);
+    // Spec §8: every profile keeps its row (name, ports, state, start and stop).
+    const heads = all(".row-head");
+    assert.deepEqual(heads.map((head) => head.querySelector("strong").textContent), ["a", "b"]);
+    assert.match(heads[0].textContent, /18001/);
+    assert.match(heads[1].textContent, /18002/);
+    assert.ok(heads.every((head) => head.querySelector("button.start, button.stop")));
+    assert.equal(current(), "b");
+    assert.equal(all(".connection-mode").length, 1, "only the current profile shows how to connect");
+    assert.match(main().querySelector(".row.current .connection-mode").textContent, /18002/);
+    byText("button", "设为当前").click();
+    await settle();
+    assert.equal(picker().value, "a");
+    assert.equal(current(), "a");
+    change(picker(), "b");
+    await settle();
     await open("#/requests");
     assert.equal(picker().value, "b");
     assert.ok(env.calls.some(({ url }) => url === "/api/requests?limit=200&profile=b"));
-    change(picker(), "a");
-    await settle();
   } finally {
+    // Back to profile a even when an assertion failed, so later tests start from it.
+    const picker = env.byId.workspace.querySelector("select");
+    if (picker && picker.value !== "a") {
+      change(picker, "a");
+      await settle();
+    }
     answerOverride = null;
   }
 });
