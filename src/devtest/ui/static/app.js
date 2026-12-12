@@ -887,6 +887,21 @@ async function rulesPage(main, life) {
     );
   }
 
+  // Dropped or clicked, a match snippet goes into an empty condition, else becomes one more
+  // alternative: it never narrows a condition, nor sits beside an empty one (which matches
+  // every request).
+  function addMatchSnippet(rule, name) {
+    const many = Array.isArray(rule.match);
+    const list = many ? rule.match.slice() : rule.match === undefined ? [] : [rule.match];
+    const last = list[list.length - 1];
+    if (last && typeof last === "object" && !Array.isArray(last) && Object.keys(last).length === 0) {
+      list[list.length - 1] = { use: name };
+    } else {
+      list.push({ use: name });
+    }
+    rule.match = list.length === 1 && !many ? list[0] : list;
+  }
+
   const snippetPicker = h("div", { class: "snippet-picker" });
   function pickSnippet(kind, name) {
     const rules = current.data.rules.filter((rule) => rule && typeof rule === "object");
@@ -895,7 +910,7 @@ async function rulesPage(main, life) {
     const button = h("button", { type: "button", onclick: () => {
       const rule = rules[Number(target.value)];
       const use = `${kind}/${name}`;
-      if (kind === "match") rule.match = [...(Array.isArray(rule.match) ? rule.match : rule.match ? [rule.match] : []), { use }];
+      if (kind === "match") addMatchSnippet(rule, use);
       if (kind === "action") rule.sequence = [...(Array.isArray(rule.sequence) ? rule.sequence : []), { use }];
       if (kind === "combo") rule.use = use;
       snippetPicker.replaceChildren();
@@ -974,15 +989,8 @@ async function rulesPage(main, life) {
       ondrop: (e) => {
         const name = snippetDrop(e, "match");
         if (!name) return;
-        // Into an empty condition, else as one more alternative: never narrows a condition.
-        const list = conditions.slice();
-        const last = list[list.length - 1];
-        if (last && typeof last === "object" && !Array.isArray(last) && Object.keys(last).length === 0) {
-          last.use = name;
-        } else {
-          list.push({ use: name });
-        }
-        write(list);
+        addMatchSnippet(rule, name);
+        changed();
         renderEditor();
       },
     });

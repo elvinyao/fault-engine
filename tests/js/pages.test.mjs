@@ -354,6 +354,36 @@ test("rules: clicking a snippet inserts it, and movement buttons reorder it", as
   assert.equal(steps()[0], "respond");
 });
 
+const addMatchSnippet = {
+  click() {
+    main().querySelector(".palette .chip.match").click();
+    byText("button", "添加片段").click();
+  },
+  drop() {
+    const data = new Map();
+    const transfer = { setData: (k, v) => data.set(k, v), getData: (k) => data.get(k) || "", get types() { return [...data.keys()]; } };
+    for (const [el, type] of [[main().querySelector(".palette .chip.match"), "dragstart"], [all(".card")[0].querySelector(".match"), "drop"]]) {
+      const e = new Event(type, { bubbles: true });
+      e.dataTransfer = transfer;
+      el.dispatchEvent(e);
+    }
+  },
+};
+
+for (const [way, add] of Object.entries(addMatchSnippet)) {
+  test(`rules: a match snippet added by ${way} fills an empty condition`, async () => {
+    await open("#/rules");
+    byText("button", "+ 或").click();
+    add();
+    // An empty condition matches every request: kept as an alternative, it would widen the rule.
+    assert.equal(all(".card")[0].querySelectorAll(".condition").length, 2);
+    byText("button", "保存").click();
+    await settle();
+    const match = env.calls.findLast((c) => c.method === "PUT").body.data.rules[0].match;
+    assert.deepEqual(match, [{ path: "/fail", methods: ["POST"] }, { use: "match/writes" }]);
+  });
+}
+
 test("rules: YAML view goes through the server's check", async () => {
   await open("#/rules");
   main().querySelector(".side li").click();
