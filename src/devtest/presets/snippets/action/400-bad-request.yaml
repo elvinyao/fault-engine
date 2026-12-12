@@ -1,0 +1,4 @@
+action: respond
+status: 400
+json_body:
+  error: bad_request

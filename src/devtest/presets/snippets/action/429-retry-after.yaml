@@ -1,0 +1,6 @@
+action: respond
+status: 429
+headers:
+  Retry-After: "1"
+json_body:
+  error: too_many_requests

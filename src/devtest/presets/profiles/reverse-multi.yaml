@@ -1,0 +1,7 @@
+name: reverse-multi
+modes:
+  - reverse: https://api.example.com
+    port: 18001
+  - reverse: https://auth.example.com
+    port: 18002
+rulesets: [reverse-multi]

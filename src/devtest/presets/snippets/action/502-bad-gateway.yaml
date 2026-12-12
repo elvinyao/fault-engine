@@ -1,0 +1,4 @@
+action: respond
+status: 502
+json_body:
+  error: bad_gateway

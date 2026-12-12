@@ -1,0 +1,3 @@
+sequence:
+  - use: action/slow-3s
+  - use: action/hang-30s

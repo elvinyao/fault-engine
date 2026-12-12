@@ -1,0 +1,6 @@
+trigger:
+  window:
+    fail_for: 30s
+sequence:
+  - use: action/503-retry-after
+after_sequence: repeat_last

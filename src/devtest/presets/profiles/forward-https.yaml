@@ -1,0 +1,5 @@
+name: forward-https
+modes:
+  - forward: {}
+    port: 18011
+rulesets: [forward-https]

@@ -1,0 +1,5 @@
+name: reverse-single
+modes:
+  - reverse: https://api.example.com
+    port: 18001
+rulesets: [reverse-single]

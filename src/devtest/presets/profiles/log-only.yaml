@@ -1,0 +1,5 @@
+name: log-only
+modes:
+  - reverse: https://api.example.com
+    port: 18020
+rulesets: []

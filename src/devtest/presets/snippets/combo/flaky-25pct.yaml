@@ -1,0 +1,5 @@
+trigger:
+  probability: 0.25
+sequence:
+  - use: action/500-internal
+after_sequence: repeat_last

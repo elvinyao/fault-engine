@@ -1,0 +1,4 @@
+action: respond
+status: 504
+json_body:
+  error: gateway_timeout

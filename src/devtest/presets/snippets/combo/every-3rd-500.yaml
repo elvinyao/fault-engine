@@ -1,0 +1,5 @@
+trigger:
+  every_nth: 3
+sequence:
+  - use: action/500-internal
+after_sequence: repeat_last

@@ -1,0 +1,4 @@
+action: respond
+status: 500
+json_body:
+  error: internal_error

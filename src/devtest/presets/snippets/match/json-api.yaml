@@ -1,0 +1,3 @@
+headers:
+  content-type:
+    regex: '(?i)^application/([a-z0-9.+-]+\+)?json'

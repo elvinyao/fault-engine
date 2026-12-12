@@ -1,0 +1,7 @@
+action: respond
+status: 422
+json_body:
+  error: validation_failed
+  fields:
+    - field: name
+      message: is required

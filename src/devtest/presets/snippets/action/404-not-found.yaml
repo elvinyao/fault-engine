@@ -1,0 +1,4 @@
+action: respond
+status: 404
+json_body:
+  error: not_found

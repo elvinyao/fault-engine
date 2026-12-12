@@ -1,0 +1,4 @@
+action: respond
+status: 403
+json_body:
+  error: forbidden

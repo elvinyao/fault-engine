@@ -1,0 +1,3 @@
+sequence:
+  - use: action/503-retry-after
+    repeat: 2

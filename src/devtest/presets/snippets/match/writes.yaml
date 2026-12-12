@@ -1,0 +1,1 @@
+methods: [POST, PUT, PATCH, DELETE]
