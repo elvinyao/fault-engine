@@ -12,20 +12,32 @@ plan and is reported. Each request uses the plan it started with (spec §10).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import fcntl
 import logging
 import os
 import time
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from mitmproxy import ctx, exceptions, http
 
-from devtest import effects, mitm_compat
+from devtest import effects, mitm_compat, reqlog
 from devtest.bodymatch import BODY_MATCH_LIMIT
+from devtest.control import ControlError, ControlServer, Handlers
 from devtest.engine import Decision, Engine
 from devtest.loader import DataDir
-from devtest.model import Disconnect, ForwardMode, Profile, Redirect, Respond, Timeout
+from devtest.model import (
+    Disconnect,
+    ForwardMode,
+    LogOptions,
+    Profile,
+    Redirect,
+    Respond,
+    Timeout,
+)
 from devtest.plan import Plan, Request, compile_plan
 from devtest.yamlio import ConfigError
 
@@ -49,6 +61,8 @@ class FlowState:
     upstream_called: bool = True
     skipped: list[str] = field(default_factory=list)
     reset_sent: bool | None = None
+    upstream_status: int | None = None
+    logged: bool = False
 
 
 @dataclass
@@ -86,6 +100,13 @@ class DevtestAddon:
         self.flows: weakref.WeakKeyDictionary[http.HTTPFlow, FlowState] = (
             weakref.WeakKeyDictionary()
         )
+        self.requests: reqlog.RequestLog | None = None
+        self._log_dir: Path | None = None
+        self._process_log: logging.Handler | None = None
+        self._log_lock: int | None = None
+        self._rejected = False  # a devtest_profile value was refused
+        self._control: ControlServer | None = None
+        self._started = time.time()
 
     # ------------------------------------------------------------ lifecycle
 
@@ -99,20 +120,39 @@ class DevtestAddon:
             DEFAULT_RELOAD_MS,
             "Milliseconds between checks for changed rule files; 0 turns watching off.",
         )
+        loader.add_option(
+            "devtest_log_dir",
+            str,
+            "",
+            "Directory for requests.log and mitmdump.log; default <data>/logs/<profile>.",
+        )
+        loader.add_option(
+            "devtest_control_socket",
+            str,
+            "",
+            "Unix socket for /health /state /reset /reload; empty turns it off.",
+        )
         found = mitm_compat.problems()
         if found:
             raise exceptions.OptionsError("devtest cannot run here: " + "; ".join(found))
 
     def configure(self, updated: set[str]) -> None:
-        if "devtest_profile" not in updated:
-            return
+        if "devtest_profile" in updated:
+            self._configure_profile()
+        if "devtest_log_dir" in updated and self.engine is not None:
+            self._open_logs()  # a no-op when the directory is the one already open
+
+    def _configure_profile(self) -> None:
         value = ctx.options.devtest_profile
         if not value:
-            if self.engine is not None:
-                return  # cleared while running: keep the loaded profile
+            if self.engine is not None or self._rejected:
+                # Cleared while running, or mitmproxy restoring the empty default after we
+                # rejected a value: keep what runs, and let the first error be the one shown.
+                return
             raise exceptions.OptionsError("set devtest_profile to <data>/profiles/<name>.yaml")
         path = Path(value)
         if path.suffix != ".yaml":
+            self._rejected = True
             raise exceptions.OptionsError("devtest_profile must be a .yaml file")
         data = DataDir(path.resolve().parent.parent)
         name = path.stem
@@ -121,9 +161,15 @@ class DevtestAddon:
         previous = (self.data, self.profile_name, self._watched)
         self.data, self.profile_name = data, name
         try:
+            self._open_logs()  # first, so loading problems are in the new profile's log too
             self._load()
-        except (ConfigError, ValueError, OSError) as exc:
+        except (ConfigError, ValueError, OSError, exceptions.OptionsError) as exc:
+            self._rejected = True
             self.data, self.profile_name, self._watched = previous
+            if self.engine is not None:
+                self._open_logs()
+            if isinstance(exc, exceptions.OptionsError):
+                raise
             raise exceptions.OptionsError(f"devtest profile is invalid:\n{exc}") from None
         assert self.profile is not None
         expected = sorted(mitmproxy_modes(self.profile))
@@ -135,24 +181,79 @@ class DevtestAddon:
                 sorted(ctx.options.mode),
             )
 
+    def _open_logs(self) -> None:
+        """Point both logs at the profile's directory; ``_load`` sets the request log options."""
+        assert self.data is not None
+        directory = Path(ctx.options.devtest_log_dir or self.data.logs / self.profile_name)
+        if directory == self._log_dir and self.requests is not None:
+            return
+        options = self.requests.options if self.requests is not None else LogOptions()
+        self._close_logs()
+        directory.mkdir(parents=True, exist_ok=True)
+        lock = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            # Two writers would rotate the same files and lose lines.
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(lock)
+            raise exceptions.OptionsError(
+                f"another devtest process is writing logs in {directory}"
+            ) from None
+        self._log_lock = lock
+        self.requests = reqlog.RequestLog(directory, options)
+        handler = reqlog.rotating_handler(directory / reqlog.MITMDUMP_FILE)
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        logging.getLogger().addHandler(handler)
+        self._process_log = handler
+        self._log_dir = directory
+
+    def _close_logs(self) -> None:
+        if self.requests is not None:
+            self.requests.close()
+            self.requests = None
+        if self._process_log is not None:
+            logging.getLogger().removeHandler(self._process_log)
+            self._process_log.close()
+            self._process_log = None
+        if self._log_lock is not None:
+            os.close(self._log_lock)  # also releases the lock
+            self._log_lock = None
+        self._log_dir = None
+
     def running(self) -> None:
         if ctx.options.http2:
             # One client connection carries many HTTP/2 streams, so pacing or closing it would
             # hit every stream. This version injects faults over HTTP/1.1 only.
             ctx.options.update(http2=False)
             logger.info("http2_disabled reason=faults are injected over HTTP/1.1 only")
-        if ctx.options.stream_large_bodies:
+        if "stream_large_bodies" in ctx.options and ctx.options.stream_large_bodies:
             # A streamed body is already on its way before the hooks run, so no rule could
             # change it; flows that still stream are passed through untouched.
             ctx.options.update(stream_large_bodies=None)
             logger.info("streaming_disabled reason=rules need whole bodies")
         if ctx.options.devtest_reload_ms > 0 and self._watcher is None:
             self._watcher = asyncio.get_running_loop().create_task(self._watch())
+        # Read once at start; the UI restarts the process to change it.
+        path = ctx.options.devtest_control_socket
+        if path and self._control is None:
+            server = ControlServer(Path(path), self._handlers())
+            try:
+                server.start()
+            except (ControlError, OSError) as exc:
+                logger.error("control_socket_failed path=%s reason=%s", path, exc)
+                return
+            self._control = server
 
     def done(self) -> None:
+        # Synchronous: mitmproxy calls it directly when the script is reloaded or removed.
         if self._watcher is not None:
             self._watcher.cancel()
             self._watcher = None
+        if self._control is not None:
+            self._control.stop()
+            self._control = None
+        self._close_logs()
 
     # ------------------------------------------------------------ loading
 
@@ -176,6 +277,8 @@ class DevtestAddon:
         # Ports and modes belong to the running mitmdump; changing them needs a restart.
         self.status.restart_required = profile.modes != self._started_modes
         self.profile = profile
+        if self.requests is not None:
+            self.requests.options = profile.log
         self._signature = signature
         self.status.plan_version = plan.version
         self.status.loaded_at = time.time()
@@ -202,6 +305,52 @@ class DevtestAddon:
             self.status.error_at = time.time()
             logger.warning("plan_rejected profile=%s problems=%s", self.profile_name, exc)
         return self.status
+
+    def _handlers(self) -> Handlers:
+        def reset(rule: str | None, scope: str | None) -> int:
+            assert self.engine is not None
+            removed = self.engine.reset(rule=rule, scope=scope)
+            logger.info("counters_reset rule=%s scope=%s removed=%s", rule, scope, removed)
+            return removed
+
+        return Handlers(
+            health=self.health,
+            state=lambda rule, limit: self.state(rule=rule, limit=limit),
+            reset=reset,
+            reload=lambda: dataclasses.asdict(self.reload()),
+        )
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "ok": self.engine is not None,
+            "profile": self.profile_name,
+            "pid": os.getpid(),
+            "plan_version": self.status.plan_version,
+            "uptime_seconds": round(time.time() - self._started, 3),
+        }
+
+    def state(self, *, rule: str | None = None, limit: int = 1000) -> dict[str, Any]:
+        assert self.engine is not None
+        plan = self.engine.plan
+        return {
+            **self.health(),
+            "reload": dataclasses.asdict(self.status),
+            "rules": [
+                {
+                    "rule": r.id,
+                    "ruleset": r.ruleset,
+                    "phase": r.rule.phase,
+                    "enabled": r.rule.enabled,
+                }
+                for r in plan.rules
+            ],
+            "counters": self.engine.snapshot(rule_id=rule, limit=limit),
+            "counters_total": self.engine.counter_total(rule),
+            "logs": {
+                "requests": str(self.requests.path) if self.requests else None,
+                "mitmdump": str(self._log_dir / reqlog.MITMDUMP_FILE) if self._log_dir else None,
+            },
+        }
 
     @staticmethod
     def _stat(path: Path) -> tuple[str, int, int, int] | tuple[str]:
@@ -262,6 +411,7 @@ class DevtestAddon:
         elif isinstance(terminal, Timeout):
             await asyncio.sleep(terminal.seconds)
             state.applied = True
+            self._log(flow, state, "timeout")
             if flow.killable:
                 flow.kill()
         elif isinstance(terminal, Disconnect):
@@ -275,7 +425,9 @@ class DevtestAddon:
         state.applied = True
         if flow.response.stream:
             state.skipped.append("response:streamed")
+            self._log(flow, state, "response")
             return
+        state.upstream_status = flow.response.status_code if state.upstream_called else None
         assert self.engine is not None
         decision = state.decision
         if state.upstream_called and decision.plan.response_rules:
@@ -322,12 +474,87 @@ class DevtestAddon:
                 bytes_per_second=slow.bytes_per_second if slow else None,
                 first_byte_delay=slow.first_byte_delay if slow else 0.0,
                 close_after=close,
+                on_sent=lambda delivered: self._log(
+                    flow, state, "response" if delivered else "client_closed"
+                ),
             )
-            if not shaped:
-                notes.skip("slow_body" if slow else "truncate", "unavailable")
+            if shaped:
+                return  # logged once the shaped response has gone out
+            notes.skip("slow_body" if slow else "truncate", "unavailable")
+        # A client that left during the hook (for example during delay_after) gets nothing.
+        gone = flow.client_conn.timestamp_end is not None
+        self._log(flow, state, "client_closed" if gone else "response")
+
+    def error(self, flow: http.HTTPFlow) -> None:
+        state = self.flows.get(flow)
+        if state is not None and not state.logged:
+            self._log(flow, state, "error")
 
     def _disconnect(self, flow: http.HTTPFlow, state: FlowState, action: Disconnect) -> None:
         if action.mode == "reset":
             state.reset_sent = mitm_compat.reset(flow)
-        elif flow.killable:
-            flow.kill()
+            self._log(flow, state, "reset" if state.reset_sent else "closed")
+        else:
+            self._log(flow, state, "closed")
+            if flow.killable:
+                flow.kill()
+
+    # ------------------------------------------------------------ request log
+
+    def _log(self, flow: http.HTTPFlow, state: FlowState, outcome: str) -> None:
+        if state.logged or self.requests is None:
+            return
+        state.logged = True
+        try:
+            entry = self._entry(flow, state, outcome)
+        except Exception as exc:  # a log line must never break the proxy
+            logger.exception("request_log_failed flow=%s", flow.id)
+            entry = {
+                "ts": reqlog.timestamp(time.time()),
+                "id": flow.id,
+                "profile": self.profile_name,
+                "outcome": outcome,
+                "log_error": repr(exc),
+            }
+        try:
+            self.requests.write(entry)
+        except Exception:
+            logger.exception("request_log_failed flow=%s", flow.id)
+
+    def _entry(self, flow: http.HTTPFlow, state: FlowState, outcome: str) -> dict[str, Any]:
+        assert self.requests is not None
+        limit = self.requests.options.body_limit
+        request = flow.request
+        response = flow.response if outcome in ("response", "client_closed") else None
+        host, port = flow.client_conn.peername[:2]
+        entry: dict[str, Any] = {
+            "ts": reqlog.timestamp(request.timestamp_start),
+            "id": flow.id,
+            "profile": self.profile_name,
+            "mode": state.request.mode,
+            "client": f"[{host}]:{port}" if ":" in host else f"{host}:{port}",
+            "method": request.method,
+            "url": request.pretty_url,
+            **reqlog.decision_summary(state.decision),
+            "status": response.status_code if outcome == "response" and response else None,
+            "outcome": outcome,
+            "duration_ms": round((time.monotonic() - state.started) * 1000, 1),
+            "upstream_called": state.upstream_called,
+            "upstream_status": state.upstream_status,
+            "plan_version": state.plan_version,
+            "skipped": state.skipped,
+        }
+        if outcome == "error" and flow.error is not None:
+            entry["error"] = flow.error.msg
+        entry["req_headers"] = reqlog.headers_for_log(_latin1(request.headers.fields))
+        entry["req_body"] = reqlog.body_for_log(effects.decoded_body(request, limit), limit)
+        entry["req_bytes"] = len(request.raw_content or b"")
+        if response is not None:
+            entry["resp_headers"] = reqlog.headers_for_log(_latin1(response.headers.fields))
+            entry["resp_body"] = reqlog.body_for_log(effects.decoded_body(response, limit), limit)
+            entry["resp_bytes"] = len(response.raw_content or b"")
+        return entry
+
+
+def _latin1(fields: Any) -> list[tuple[str, str]]:
+    return [(name.decode("latin-1"), value.decode("latin-1")) for name, value in fields]

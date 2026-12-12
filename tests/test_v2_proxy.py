@@ -9,14 +9,17 @@ import gzip
 import ipaddress
 import json
 import os
+import shutil
 import socket
 import ssl
 import sys
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import aiohttp
 import pytest
 from aiohttp import web
 from cryptography import x509
@@ -112,6 +115,8 @@ async def upstream(tmp_path):
             return web.Response(body=(b"0123456789" * (n // 10 + 1))[:n])
         if request.path == "/ok":
             return web.Response(text="all ok")
+        if request.path == "/cookie":
+            return web.Response(text="c", headers={"Set-Cookie": "session=0123456789abcdefghij"})
         if request.path == "/missing":
             return web.Response(status=404, text="nope")
         payload = {"path": request.path_qs, "headers": dict(request.headers)}
@@ -143,6 +148,29 @@ class Proxy:
     log: Path
     confdir: Path
     process: asyncio.subprocess.Process
+    control: Path
+
+    @property
+    def logs(self) -> Path:
+        return self.data / "logs" / "p"
+
+    def requests(self) -> list[dict]:
+        path = self.logs / "requests.log"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    async def wait_for_requests(self, count: int, wait: float = 5.0) -> list[dict]:
+        deadline = time.monotonic() + wait
+        while len(lines := self.requests()) < count and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        return lines
+
+    async def call(self, method: str, path: str, **kwargs) -> tuple[int, dict]:
+        connector = aiohttp.UnixConnector(path=str(self.control))
+        async with aiohttp.ClientSession(connector=connector) as client:
+            async with client.request(method, "http://devtest" + path, **kwargs) as response:
+                return response.status, await response.json()
 
     def write_rules(self, text: str) -> None:
         target = self.data / "rules" / "main.yaml"
@@ -170,8 +198,11 @@ async def running(tmp: Path, upstream: Upstream, rules: str = "rules: []\n", *, 
         f"  - forward: {{}}\n    port: {forward}\nrulesets: [main]\n"
     )
     (data / "rules" / "main.yaml").write_text("version: 2\n" + rules)
-    log = tmp / "mitmdump.log"
+    log = tmp / "mitmdump.out"  # stdout and stderr; the add-on's own log is under data/logs
     confdir = tmp / "conf"
+    # Unix socket paths are limited to 107 bytes, longer than some pytest tmp paths.
+    sockets = Path(tempfile.mkdtemp(prefix="dtp", dir="/tmp"))
+    control = sockets / "p.sock"
     with log.open("wb") as out:
         process = await asyncio.create_subprocess_exec(
             *mitmdump_command(
@@ -183,11 +214,12 @@ async def running(tmp: Path, upstream: Upstream, rules: str = "rules: []\n", *, 
                 "--set", "listen_host=127.0.0.1",
                 "--set", f"confdir={confdir}",
                 "--set", "ssl_insecure=true",
+                "--set", f"devtest_control_socket={control}",
             ),
             stdout=out,
             stderr=out,
         )  # fmt: skip
-    proxy = Proxy(data, reverse, forward, log, confdir, process)
+    proxy = Proxy(data, reverse, forward, log, confdir, process, control)
     try:
         deadline = time.monotonic() + 30
         while True:
@@ -206,7 +238,10 @@ async def running(tmp: Path, upstream: Upstream, rules: str = "rules: []\n", *, 
         try:
             yield proxy
         except BaseException:
-            print("---- mitmdump log ----\n" + proxy.log_text())
+            print("---- mitmdump output ----\n" + proxy.log_text())
+            process_log = proxy.logs / "mitmdump.log"
+            if process_log.exists():
+                print("---- mitmdump.log ----\n" + process_log.read_text(errors="replace"))
             raise
     finally:
         if process.returncode is None:
@@ -216,6 +251,7 @@ async def running(tmp: Path, upstream: Upstream, rules: str = "rules: []\n", *, 
             except TimeoutError:
                 process.kill()
                 await process.wait()
+        shutil.rmtree(sockets, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- client
@@ -677,3 +713,112 @@ async def test_an_invalid_profile_stops_mitmdump_at_startup(tmp_path):
     output, _ = await asyncio.wait_for(process.communicate(), 60)
     assert process.returncode == 1
     assert b"devtest profile is invalid" in output and b"modes" in output
+
+
+async def test_request_log_and_control_socket(tmp_path, upstream):
+    rules = (
+        "rules:\n"
+        + rule("fail", "[{action: respond, status: 503}]", "    match: {path: /fail}\n" + ALWAYS)
+        + rule("hang", "[{action: timeout, seconds: 0.3}]", "    match: {path: /hang}\n" + ALWAYS)
+        + rule("rst", "[{action: disconnect}]", "    match: {path: /rst}\n" + ALWAYS)
+        + rule(
+            "late",
+            "[{action: disconnect}]",
+            "    phase: response\n    match: {path: /missing}\n" + ALWAYS,
+        )
+        + rule(
+            "cut",
+            "[{action: truncate, after_bytes: 100}]",
+            "    match: {path: /bytes, query: {cut: '1'}}\n" + ALWAYS,
+        )
+        + rule(
+            "slow",
+            "[{action: slow_body, bytes_per_second: 4000}]",
+            "    match: {path: /bytes, query: {slow: '1'}}\n" + ALWAYS,
+        )
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        token = ("Authorization", "Bearer abcdefghijklmnopqrstuvwxyz")
+        assert (await get(proxy, "/echo?q=1", headers=[token])).status == 200
+        posted = await send(proxy.reverse, raw("POST", "/fail", body=b"hello"))
+        assert posted.status == 503 and posted.writer is not None
+        posted.writer.close()
+        await get(proxy, "/hang")
+        await get(proxy, "/rst")
+        await get(proxy, "/missing")
+        await get(proxy, "/bytes?n=4000&cut=1")
+        await get(proxy, "/bytes?n=4000&slow=1")
+        await get(proxy, "/cookie")
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy.reverse)
+        writer.write(raw("GET", "/bytes?n=20000&slow=1&left=1"))
+        await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+        writer.transport.abort()  # leaves while the body is still being paced
+        dead = pool_port()  # nothing listens there
+        down = await send(proxy.forward, raw("GET", f"http://127.0.0.1:{dead}/down"))
+        assert down.status == 502 and down.writer is not None
+        down.writer.close()
+        await asyncio.sleep(0.5)
+        await get(proxy, "/ok")  # last: every earlier line is written by now
+        lines = await proxy.wait_for_requests(11)
+        await asyncio.sleep(0.3)
+        assert proxy.requests() == lines, "a line was written twice"
+        assert len(lines) == 11 and len({line["id"] for line in lines}) == 11
+
+        def name(line):
+            path, _, query = line["url"].partition("?")
+            return path.rsplit("/", 1)[-1] + ("?" + query if path.endswith("/bytes") else "")
+
+        by = {name(line): line for line in lines}
+        echo = by["echo"]
+        assert echo["status"] == 200 and echo["outcome"] == "response" and echo["rule"] is None
+        assert echo["upstream_called"] and echo["upstream_status"] == 200
+        assert ["Authorization", "Bearer…"] in echo["req_headers"]
+        assert ["Set-Cookie", "sessio…"] in by["cookie"]["resp_headers"]
+        assert "abcdefghij" not in json.dumps([x.get("req_headers") for x in lines])
+        assert "abcdefghij" not in json.dumps([x.get("resp_headers") for x in lines])
+        assert echo["resp_body"].startswith('{"path"') and echo["profile"] == "p"
+        assert echo["mode"].startswith("reverse:") and echo["ts"].endswith("Z")
+        assert echo["client"].startswith("127.0.0.1:")
+
+        fail = by["fail"]
+        assert (fail["status"], fail["rule"], fail["step"], fail["actions"]) == (
+            503,
+            "fail",
+            0,
+            ["respond"],
+        )
+        assert not fail["upstream_called"] and fail["req_body"] == "hello"
+        assert fail["hits"][0]["count"] == 1 and fail["hits"][0]["outcome"] == "triggered"
+
+        assert (by["hang"]["outcome"], by["hang"]["status"]) == ("timeout", None)
+        assert by["rst"]["outcome"] == "reset"
+        late = by["missing"]
+        assert (late["outcome"], late["status"], late["upstream_status"]) == ("reset", None, 404)
+        cut = by["bytes?n=4000&cut=1"]
+        assert cut["outcome"] == "response" and cut["resp_bytes"] == 100
+        slow = by["bytes?n=4000&slow=1"]
+        assert slow["outcome"] == "response" and slow["duration_ms"] >= 800  # after pacing
+        assert by["bytes?n=20000&slow=1&left=1"]["outcome"] == "client_closed"
+        assert by["down"]["outcome"] == "error" and by["down"]["error"]
+        assert by["down"]["mode"].startswith("regular")
+
+        status, health = await proxy.call("GET", "/health")
+        assert status == 200 and health["ok"] and health["profile"] == "p"
+        status, state = await proxy.call("GET", "/state")
+        counters = {row["rule"]: row for row in state["counters"]}
+        assert counters["fail"]["count"] == 1 and state["counters_total"] == len(counters)
+        assert counters["fail"]["next"]["actions"] == ["respond"]
+        assert state["logs"]["requests"].endswith("requests.log")
+        status, one = await proxy.call("GET", "/state?rule=slow&limit=1")
+        assert [row["rule"] for row in one["counters"]] == ["slow"]
+        status, removed = await proxy.call("POST", "/reset", json={"rule": "fail"})
+        assert status == 200 and removed == {"removed": 1}
+        status, state = await proxy.call("GET", "/state")
+        assert "fail" not in {row["rule"] for row in state["counters"]}
+
+        proxy.write_rules("rules:\n  - id: r\n    sequence: [{action: nope}]\n")
+        status, result = await proxy.call("POST", "/reload")
+        assert status == 422 and result["error"]
+        assert (await proxy.call("GET", "/state"))[1]["reload"]["error"]
+        process_log = (proxy.logs / "mitmdump.log").read_text()
+        assert "plan_loaded" in process_log and "plan_rejected" in process_log

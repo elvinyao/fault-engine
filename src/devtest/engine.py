@@ -473,18 +473,40 @@ class Engine:
             "upstream_called": effects.terminal is None or effects.terminal_phase == "response",
         }
 
-    def snapshot(self) -> list[dict]:
+    def snapshot(self, *, rule_id: str | None = None, limit: int | None = None) -> list[dict]:
+        """The counters (of one rule, at most ``limit``), each with what its next hit would do
+        if it came now."""
         now = self._clock()
-        return [
-            {
-                "rule": key[0],
-                "scope": key[2],
-                "count": c.count,
-                "position": c.position,
-                "age_seconds": round(now - c.first_seen, 3),
-            }
-            for key, c in self._counters.items()
-        ]
+        rules = {(r.id, r.digest): r for r in self.plan.rules}
+        rows: list[dict] = []
+        for key, c in self._counters.items():
+            if rule_id is not None and key[0] != rule_id:
+                continue
+            if limit is not None and len(rows) >= limit:
+                break
+            rule = rules.get((key[0], key[1]))
+            age = now - c.first_seen
+            following = (
+                describe(hit_for(rule, key[2], c.count + 1, c.position, age))
+                if rule is not None
+                else None
+            )
+            rows.append(
+                {
+                    "rule": key[0],
+                    "scope": key[2],
+                    "count": c.count,
+                    "position": c.position,
+                    "age_seconds": round(age, 3),
+                    "next": following,
+                }
+            )
+        return rows
+
+    def counter_total(self, rule_id: str | None = None) -> int:
+        if rule_id is None:
+            return len(self._counters)
+        return sum(1 for key in self._counters if key[0] == rule_id)
 
     def reset(self, *, rule: str | None = None, scope: str | None = None) -> int:
         keys = [

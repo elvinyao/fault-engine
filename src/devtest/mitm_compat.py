@@ -105,7 +105,7 @@ class PacedWriter:
         bytes_per_second: int | None,
         first_byte_delay: float,
         close_after: bool,
-        on_done: Callable[[], None],
+        on_done: Callable[[bool], None],
     ) -> None:
         self._inner = inner
         self._bps = bytes_per_second
@@ -119,6 +119,7 @@ class PacedWriter:
         self._pending_eof = False
         self._pending_close = False
         self._closed_by_us = False
+        self._delivered = False  # the whole burst reached the socket
 
     # -- the StreamWriter surface mitmproxy's ConnectionHandler uses
 
@@ -142,7 +143,7 @@ class PacedWriter:
     def write_eof(self) -> None:
         self._pending_eof = True
         if self._pump is None or self._pump.done():
-            self._on_done()
+            self._on_done(False)
             self._inner.write_eof()
 
     def can_write_eof(self) -> bool:
@@ -151,7 +152,7 @@ class PacedWriter:
     def close(self) -> None:
         self._pending_close = True
         if self._pump is None or self._pump.done():
-            self._on_done()
+            self._on_done(False)
             self._inner.close()
 
     async def wait_closed(self) -> None:
@@ -191,6 +192,7 @@ class PacedWriter:
             burst += self._queue.popleft()[1]
         if self._bps is None:
             self._inner.write(bytes(burst))
+            self._delivered = not self._inner.is_closing()
             return
         step = max(1, self._bps // CHUNKS_PER_SECOND)
         for start in range(0, len(burst), step):
@@ -207,9 +209,10 @@ class PacedWriter:
                 self._queue.clear()
                 self._inner.transport.abort()
                 return
+        self._delivered = not self._inner.is_closing()
 
     def _finish(self) -> None:
-        self._on_done()
+        self._on_done(self._delivered)
         if self._close_after or self._closed_by_us:
             self._closed_by_us = True
             self._queue.clear()
@@ -238,6 +241,7 @@ def shape_next_response(
     bytes_per_second: int | None = None,
     first_byte_delay: float = 0.0,
     close_after: bool = False,
+    on_sent: Callable[[bool], None] | None = None,
 ) -> bool:
     """Pace and/or close after the response mitmproxy writes next on this client connection.
 
@@ -253,9 +257,11 @@ def shape_next_response(
         logger.warning("shaping_unavailable reason=already shaping this connection")
         return False
 
-    def restore() -> None:
+    def restore(delivered: bool) -> None:
         if io.writer is paced:
             io.writer = original
+            if on_sent is not None:
+                on_sent(delivered)
 
     paced = PacedWriter(
         original,

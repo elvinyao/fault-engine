@@ -6,7 +6,11 @@ import asyncio
 import base64
 import gzip
 import json
+import logging
+import logging.handlers
 import os
+import shutil
+import tempfile
 import zlib
 from pathlib import Path
 from typing import Any, cast
@@ -31,6 +35,18 @@ def data_dir(tmp: Path, rules: str = RULES % 503) -> Path:
     (tmp / "profiles" / "p.yaml").write_text(PROFILE)
     (tmp / "rules" / "main.yaml").write_text(rules)
     return tmp / "profiles" / "p.yaml"
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_log_handlers():
+    """Configured add-ons put a file handler on the root logger; take it off after each test."""
+    root = logging.getLogger()
+    before = list(root.handlers)
+    yield
+    for handler in root.handlers[:]:
+        if handler not in before:
+            root.removeHandler(handler)
+            handler.close()
 
 
 def touch(path: Path, text: str) -> None:
@@ -256,7 +272,7 @@ async def test_paced_writer_paces_one_burst_then_passes_through(eager):
             bytes_per_second=1000,
             first_byte_delay=0.1,
             close_after=False,
-            on_done=lambda: done.append(True),
+            on_done=done.append,
         )
         start = loop.time()
         paced.write(b"h" * 100)
@@ -286,7 +302,7 @@ async def test_paced_writer_close_after_sends_the_whole_burst_first(eager):
             bytes_per_second=None,
             first_byte_delay=0.0,
             close_after=True,
-            on_done=lambda: done.append(True),
+            on_done=done.append,
         )
         paced.write(b"head")
         paced.write(b"body")
@@ -294,6 +310,7 @@ async def test_paced_writer_close_after_sends_the_whole_burst_first(eager):
             await asyncio.sleep(0)
         paced.write(b"late")
         assert inner.data() == b"headbody" and inner.closed and paced.is_closing()
+        assert done == [True]
     finally:
         loop.set_task_factory(None)
 
@@ -306,7 +323,7 @@ async def test_paced_writer_defers_eof_and_close_until_sent():
         bytes_per_second=1000,
         first_byte_delay=0.05,
         close_after=False,
-        on_done=lambda: done.append(True),
+        on_done=done.append,
     )
     paced.write(b"x" * 200)
     paced.write_eof()
@@ -348,13 +365,14 @@ async def test_paced_writer_cuts_off_a_client_that_stops_reading(monkeypatch):
         bytes_per_second=1000,
         first_byte_delay=0.0,
         close_after=False,
-        on_done=lambda: done.append(True),
+        on_done=done.append,
     )
     paced.write(b"x" * 500)
     while not done:
         await asyncio.sleep(0.01)
     paced.write(b"late")
     assert inner.aborted and inner.data() == b"x" * 100 and paced.is_closing()
+    assert done == [False]  # not delivered
 
 
 async def test_paced_writer_closing_before_any_write_passes_through():
@@ -365,11 +383,11 @@ async def test_paced_writer_closing_before_any_write_passes_through():
         bytes_per_second=10,
         first_byte_delay=1.0,
         close_after=False,
-        on_done=lambda: done.append(True),
+        on_done=done.append,
     )
     paced.write_eof()
     paced.write(b"x")
-    assert inner.eof and inner.data() == b"x" and done
+    assert inner.eof and inner.data() == b"x" and done == [False]
 
 
 async def test_paced_writer_logs_unexpected_errors(caplog):
@@ -383,7 +401,7 @@ async def test_paced_writer_logs_unexpected_errors(caplog):
         bytes_per_second=None,
         first_byte_delay=0.0,
         close_after=False,
-        on_done=lambda: done.append(True),
+        on_done=done.append,
     )
     paced.write(b"x")
     for _ in range(5):
@@ -512,3 +530,55 @@ async def test_the_watcher_survives_a_failing_reload(tmp_path, caplog, monkeypat
         finally:
             watcher.cancel()
         assert "reload_failed" in caplog.text
+
+
+def test_logs_follow_the_profile_and_refuse_a_second_writer(tmp_path):
+    path = data_dir(tmp_path)
+    root = logging.getLogger()
+    addon = DevtestAddon()
+    with taddons.context(addon) as tctx:
+        tctx.configure(addon, devtest_profile=str(path))
+        assert addon.requests is not None
+        assert addon.requests.path == tmp_path.resolve() / "logs" / "p" / "requests.log"
+
+        def ours() -> list[logging.Handler]:
+            return [h for h in root.handlers if isinstance(h, logging.handlers.RotatingFileHandler)]
+
+        assert ours() == [addon._process_log]
+        other = tmp_path / "elsewhere"
+        tctx.configure(addon, devtest_log_dir=str(other))
+        assert addon.requests.path == other / "requests.log" and ours() == [addon._process_log]
+        assert (tmp_path / "logs" / "p" / "requests.log").exists()
+
+        second = DevtestAddon()
+        with taddons.context(second) as tctx2:
+            with pytest.raises(exceptions.OptionsError, match="another devtest process"):
+                tctx2.configure(second, devtest_profile=str(path), devtest_log_dir=str(other))
+        addon.done()
+        assert addon.requests is None and ours() == []
+
+
+async def test_running_and_done_are_synchronous_for_script_reloads(tmp_path):
+    # mitmproxy calls these hooks synchronously when fault.py is reloaded or removed.
+    sockets = Path(tempfile.mkdtemp(prefix="dta", dir="/tmp"))
+    try:
+        addon = DevtestAddon()
+        with taddons.context(addon) as tctx:
+            control = sockets / "p.sock"
+            tctx.configure(
+                addon,
+                devtest_profile=str(data_dir(tmp_path)),
+                devtest_control_socket=str(control),
+                devtest_reload_ms=0,
+            )
+            assert not asyncio.iscoroutine(addon.running())
+            assert control.exists()
+            await asyncio.sleep(0.05)
+            assert not asyncio.iscoroutine(addon.done())
+            assert not control.exists() and addon.requests is None
+            again = DevtestAddon()  # a reloaded script starts cleanly in the same process
+            again.configure({"devtest_profile"})
+            assert again.requests is not None
+            again.done()
+    finally:
+        shutil.rmtree(sockets, ignore_errors=True)
