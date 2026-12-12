@@ -71,6 +71,25 @@ def test_the_summary_names_the_winning_rule_and_every_hit():
     ]
 
 
+def test_the_summary_names_rules_whose_terminal_lost():
+    assert reqlog.decision_summary(_decision())["shadowed"] == []
+    text = """
+version: 2
+rules:
+  - id: first
+    sequence: [{action: respond, status: 503}]
+  - id: second
+    sequence: [{action: timeout, seconds: 1}]
+  - id: modifier
+    sequence: [{action: delay_before, seconds: 1}]
+"""
+    ruleset = parse_ruleset(Document(text, "rules/main.yaml"), SnippetLibrary())
+    engine = Engine(compile_plan(None, [("main", r) for r in ruleset.rules]))
+    summary = reqlog.decision_summary(engine.on_request(Request("GET", "h", "/", 18001)))
+    assert summary["rule"] == "first"
+    assert summary["shadowed"] == [{"rule": "second", "ruleset": "main"}]
+
+
 def test_lines_rotate_at_the_size_limit_and_keep_ten(tmp_path, monkeypatch):
     monkeypatch.setattr(reqlog, "MAX_BYTES", 2000)
     log = reqlog.RequestLog(tmp_path / "p", LogOptions())

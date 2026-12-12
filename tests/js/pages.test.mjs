@@ -1,0 +1,713 @@
+// Runs the UI's script on a stand-in DOM with answers shaped like the server's (see
+// src/devtest/ui/app.py), and walks every page: it renders, reacts to clicks and live
+// events, and sends the requests the server expects. `node --test tests/js/*.test.mjs`.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+
+import { Event, FakeEventSource, install, settle } from "./fakedom.mjs";
+
+const STATUS = {
+  name: "a",
+  state: "running",
+  pid: 10,
+  exit_code: null,
+  ports: [18001],
+  started_at: 1,
+  ended_at: null,
+  killed: false,
+  output: "",
+};
+const RULESET = {
+  version: 2,
+  rules: [
+    {
+      id: "r",
+      match: { path: "/fail", methods: ["POST"] },
+      sequence: [
+        { action: "respond", status: 503 },
+        { repeat: 2, actions: [{ action: "delay_before", seconds: 1 }, { use: "action/500-internal" }] },
+        { use: "action/slow-3s" },
+      ],
+      after_sequence: "repeat_last",
+      trigger: { every_nth: 2 },
+    },
+    { id: "m", match: [{ path: "/a" }, { use: "match/writes" }], use: "combo/429-then-ok", enabled: false },
+  ],
+};
+const RULESET_TEXT = "version: 2\nrules:\n  - id: r\n";
+const ENTRY = {
+  ts: "2026-12-12T03:04:05.678Z",
+  id: "e1",
+  profile: "a",
+  mode: "reverse",
+  method: "POST",
+  url: "http://127.0.0.1:18001/fail",
+  rule: "r",
+  actions: ["respond"],
+  hits: [{ rule: "r", scope: "global", count: 1, outcome: "triggered", step: 0, actions: ["respond"] }],
+  status: 503,
+  outcome: "response",
+  duration_ms: 3,
+  upstream_called: false,
+  req_headers: [["host", "x"]],
+  req_body: "<script>alert(1)</script>",
+  resp_headers: [["content-type", "text/plain"]],
+  resp_body: "fail",
+};
+const PROBLEM = { file: "rules/main.yaml", path: ["rules", 0, "sequence", 0, "status"], line: 9, message: "status must be 100-599" };
+
+let profileState = "running";
+let putRuleset = [];
+let rulesetText = RULESET_TEXT;
+let rulesetData = RULESET;
+let recentEntries = [ENTRY];
+// "METHOD path" -> promise: the fake server holds that answer until the promise settles.
+const holds = new Map();
+// Lets a test hold an answer, then release it.
+function hold(key) {
+  let release;
+  holds.set(key, new Promise((resolve) => (release = resolve)));
+  return () => {
+    holds.delete(key);
+    release();
+  };
+}
+
+// A test may answer some requests itself.
+let answerOverride = null;
+
+async function respond(method, url, body) {
+  const pending = holds.get(`${method} ${url.split("?")[0]}`);
+  if (pending) await pending;
+  return (answerOverride || answer)(method, url, body);
+}
+
+function answer(method, url) {
+  const path = url.split("?")[0];
+  const query = new URLSearchParams(url.split("?")[1] || "");
+  const key = `${method} ${path}`;
+  switch (key) {
+    case "GET /api/profiles":
+      return [200, [{ name: "a", valid: true, modes: [{ reverse: "http://up", port: 18001 }], rulesets: ["main"], status: { ...STATUS, state: profileState }, command: "mitmdump --mode reverse:http://up@18001" }]];
+    case "GET /api/profiles/a":
+      return [200, { name: "a", text: "name: a\n", version: "v1", data: { name: "a" }, profile: {}, problems: [], status: STATUS, command: "mitmdump" }];
+    case "PUT /api/profiles/a":
+      return [200, { version: "v2", restart_needed: true }];
+    case "POST /api/profiles/a/stop":
+      profileState = "stopped";
+      return [200, { ...STATUS, state: "stopped" }];
+    case "POST /api/profiles/a/start":
+      return [409, { error: "port 18001 is busy", output: "Address already in use" }];
+    case "GET /api/templates":
+      return [200, [{ name: "reverse-single", text: "name: reverse-single\nmodes:\n  - reverse: https://api.example.com\n    port: 18001\n", modes: [{ reverse: "https://api.example.com", port: 18001 }] }]];
+    case "POST /api/profiles":
+      return [201, { name: "b", version: "v1", ruleset: "b", ruleset_existed: false }];
+    case "GET /api/rulesets":
+      return [200, [{ name: "main", rules: 2, profiles: ["a"], problems: [] }]];
+    case "POST /api/rulesets":
+      return [201, { name: "new", version: "v" }];
+    case "GET /api/rulesets/main":
+      return [200, { name: "main", text: rulesetText, version: "v1", data: structuredClone(rulesetData), rules: [], problems: [] }];
+    case "POST /api/rulesets/main/check":
+      return [200, { text: RULESET_TEXT, data: structuredClone(RULESET), rules: null, problems: [PROBLEM] }];
+    case "PUT /api/rulesets/main":
+      return putRuleset.shift() || [200, { version: "v2", reloaded: [{ profile: "a", ok: true, result: {} }] }];
+    case "GET /api/snippets":
+      return [200, { match: [{ name: "writes", source: "builtin", replaces_builtin: false }], action: [{ name: "slow-3s", source: "user", replaces_builtin: true }, { name: "500-internal", source: "builtin", replaces_builtin: false }], combo: [{ name: "429-then-ok", source: "builtin", replaces_builtin: false }] }];
+    case "GET /api/snippets/action/slow-3s":
+      return [200, { kind: "action", name: "slow-3s", source: "user", text: "action: delay_before\nseconds: 3\n", version: "s1", data: {}, problems: [] }];
+    case "GET /api/snippets/match/writes":
+      return [200, { kind: "match", name: "writes", source: "builtin", text: "methods: [POST, PUT]\n", version: null, data: {}, problems: [] }];
+    case "PUT /api/snippets/match/writes-copy":
+    case "PUT /api/snippets/action/slow-3s":
+      return [200, { version: "s2" }];
+    case "GET /api/snippets/match/writes-copy":
+      return [200, { kind: "match", name: "writes-copy", source: "user", text: "methods: [POST, PUT]\n", version: "c1", data: {}, problems: [] }];
+    case "GET /api/scripts":
+      return [200, [{ id: "addon/fault.py" }, { id: "snippets/builtin/action/slow-3s.yaml" }]];
+    case "GET /api/scripts/addon/fault.py":
+      return [200, { id: "addon/fault.py", text: "from devtest.addon import DevtestAddon\n\naddons = [DevtestAddon()]  # one\n" }];
+    case "GET /api/scripts/snippets/builtin/action/slow-3s.yaml":
+      return [200, { id: "x", text: "action: delay_before\n" }];
+    case "GET /api/requests":
+      return [200, recentEntries];
+    case "GET /api/profiles/a/state":
+      return [200, { counters: [{ rule: "r", scope: "global", count: 2, position: 1, age_seconds: 1, next: { scope_kind: "global", count: 3, outcome: "triggered", position: 1, step: 1, actions: ["delay_before", "respond"] } }], counters_total: 1 }];
+    case "POST /api/profiles/a/reset":
+      return [200, { removed: 1 }];
+    case "POST /api/verify":
+      return [200, { matched: false, complete: true, incomplete_reasons: [], failures: ["count"], actual: { count: 1, statuses: [503], intervals_seconds: [] }, unreadable_lines: 0, files: [], command: "devtest verify --data=/d --profile=a --count=2" }];
+    case "GET /api/logs/a":
+      return [200, [{ name: "requests.log", size: 120, modified: 1765500000 }, { name: "requests.log.1", size: 10485760, modified: 1765400000 }]];
+    case "GET /api/logs/a/requests.log":
+      return query.get("q") ? [200, { lines: ["found it"], truncated: false }] : [200, { lines: ["line 1", "line 2"], size: 14 }];
+    default:
+      return [404, { error: `no fake for ${key}` }];
+  }
+}
+
+let env;
+const failures = [];
+
+// A guard prompt that no test expects fails the test; tests that expect one call asking().
+const unexpected = (question) => {
+  throw new Error(`unexpected confirm: ${question}`);
+};
+
+before(async () => {
+  env = install({ respond });
+  globalThis.confirm = unexpected;
+  process.on("unhandledRejection", (e) => failures.push(e));
+  await import("../../src/devtest/ui/static/app.js");
+  await settle();
+});
+
+after(() => {
+  env.go("#/verify"); // a page with no timers, so the test process can end
+});
+
+const main = () => env.byId.main;
+const notice = () => env.byId.notice.textContent;
+const all = (selector) => main().querySelectorAll(selector);
+const byText = (selector, text) => all(selector).find((el) => el.textContent.trim() === text);
+
+// Typing fires "input" on each key and "change" when the field loses focus.
+function change(el, value, type) {
+  el.value = value;
+  for (const t of type ? [type] : ["input", "change"]) el.dispatchEvent(new Event(t, { bubbles: true }));
+}
+
+// Live rows are drawn in batches; wait for one.
+const batch = () => new Promise((resolve) => setTimeout(resolve, 80));
+
+// Moves to a page as a new test starts, leaving whatever the last test left unsaved.
+async function open(hash) {
+  globalThis.confirm = (question) => /离开/.test(question) || unexpected(question);
+  env.go(hash);
+  globalThis.confirm = unexpected;
+  await settle();
+  assert.deepEqual(failures, []);
+}
+
+test("the navigation lists the seven pages and marks the current one", async () => {
+  const links = env.byId.nav.querySelectorAll("a");
+  assert.deepEqual(links.map((a) => a.textContent), ["配置", "规则", "片段库", "脚本", "请求", "验收", "日志"]);
+  await open("#/rules");
+  assert.equal(env.byId.nav.querySelector("a.active").textContent, "规则");
+});
+
+test("profiles: a row per profile, details, save, stop and a failed start", async () => {
+  await open("#/profiles");
+  const row = main().querySelector(".row-head");
+  assert.match(row.textContent, /a/);
+  assert.match(row.textContent, /18001/);
+  assert.ok(row.querySelector(".dot.ok"));
+  row.click();
+  await settle();
+  assert.match(main().querySelector(".command").textContent, /mitmdump --mode/);
+  const area = main().querySelector("textarea.yaml");
+  change(area, "name: a\nmodes: []\n", "input");
+  byText("button", "保存").click();
+  await settle();
+  const put = env.calls.findLast((c) => c.method === "PUT");
+  assert.deepEqual(put.body, { text: "name: a\nmodes: []\n", version: "v1" });
+  assert.ok(main().querySelector(".warn-text"), "restart icon after a change that needs one");
+
+  main().querySelector("button.icon.stop").click();
+  await settle();
+  assert.ok(env.calls.some((c) => c.url === "/api/profiles/a/stop"));
+  main().querySelector("button.icon.start").click();
+  await settle();
+  assert.match(main().querySelector(".error-box").textContent, /Address already in use/);
+  profileState = "running";
+});
+
+test("profiles: live status events update the dot", async () => {
+  await open("#/profiles");
+  const [events] = FakeEventSource.open("/api/events");
+  events.emit("status", JSON.stringify({ ...STATUS, state: "exited", exit_code: 1 }));
+  assert.ok(main().querySelector(".dot.bad"));
+});
+
+test("profiles: create from a template", async () => {
+  await open("#/profiles");
+  byText("button", "新建").click();
+  await settle();
+  const form = main().querySelector("form.create");
+  change(form.querySelector("input"), "b");
+  change(form.querySelector("textarea"), "http://127.0.0.1:9000\n");
+  form.dispatchEvent(new Event("submit"));
+  await settle();
+  const post = env.calls.findLast((c) => c.method === "POST" && c.url === "/api/profiles");
+  assert.deepEqual(post.body, { template: "reverse-single", name: "b", origins: ["http://127.0.0.1:9000"] });
+});
+
+test("rules: form view shows match and sequence, edits and saves data", async () => {
+  await open("#/rules");
+  main().querySelector(".side li").click();
+  await settle();
+  const cards = all(".card");
+  assert.equal(cards.length, 2);
+  assert.ok(cards[1].classList.contains("disabled"));
+  const steps = cards[0].querySelectorAll(".step");
+  assert.deepEqual(steps.map((s) => s.querySelector("strong")?.textContent ?? "+"), ["respond", "delay_before + action/500-internal", "action/slow-3s", "+"]);
+  assert.equal(cards[1].querySelectorAll(".condition").length, 2);
+  assert.ok(byText(".or", "或"));
+
+  // Edit a field, toggle a rule, add a step, then save the data.
+  const status = cards[0].querySelector('[data-path="rules.0.sequence.0.status"] input');
+  change(status, "429");
+  cards[1].querySelector(".switch input").checked = true;
+  cards[1].querySelector(".switch input").dispatchEvent(new Event("change"));
+  await settle();
+  all(".card")[0].querySelector(".step.add").click();
+  await settle();
+  byText("button", "保存").click();
+  await settle();
+  const put = env.calls.findLast((c) => c.method === "PUT");
+  const expected = structuredClone(RULESET);
+  expected.rules[0].sequence[0].status = 429;
+  expected.rules[0].sequence.push({ action: "respond", status: 503 });
+  delete expected.rules[1].enabled;
+  assert.deepEqual(put.body, { data: expected, version: "v1" });
+  assert.match(notice(), /已保存/);
+});
+
+test("rules: a problem marks its field and steps reorder by drag", async () => {
+  await open("#/rules");
+  main().querySelector(".side li").click();
+  await settle();
+  assert.ok(byText("button", "保存").disabled, "nothing to save yet");
+  change(all(".card")[0].querySelector('[data-path="rules.0.sequence.0.status"] input'), "999");
+  putRuleset.push([422, { error: "invalid", problems: [PROBLEM] }]);
+  byText("button", "保存").click();
+  await settle();
+  assert.match(main().querySelector(".problems").textContent, /status must be/);
+  const bad = main().querySelector(".bad");
+  assert.ok(bad, "the field with the problem is marked");
+  assert.equal(bad.closest("[data-path]").getAttribute("data-path"), "rules.0.sequence.0.status");
+
+  // Drag step 0 to the end.
+  const data = new Map();
+  const transfer = { setData: (k, v) => data.set(k, v), getData: (k) => data.get(k) || "", get types() { return [...data.keys()]; }, setDragImage() {} };
+  const drag = (el, type) => {
+    const e = new Event(type, { bubbles: true });
+    e.dataTransfer = transfer;
+    el.dispatchEvent(e);
+  };
+  const card = all(".card")[0];
+  drag(card.querySelector(".grip"), "dragstart");
+  drag(card.querySelector(".step.add"), "drop");
+  await settle();
+  const titles = all(".card")[0].querySelectorAll(".step strong").map((s) => s.textContent);
+  assert.deepEqual(titles, ["delay_before + action/500-internal", "action/slow-3s", "respond"]);
+
+  // Drop an action snippet from the palette before the first step.
+  data.clear();
+  drag(main().querySelector(".palette .chip.action"), "dragstart");
+  drag(all(".card")[0].querySelector(".step"), "drop");
+  await settle();
+  assert.equal(all(".card")[0].querySelector(".step strong").textContent, "action/slow-3s");
+});
+
+test("rules: YAML view goes through the server's check", async () => {
+  await open("#/rules");
+  main().querySelector(".side li").click();
+  await settle();
+  byText("button", "YAML").click();
+  await settle();
+  assert.equal(main().querySelector("textarea.yaml").value, RULESET_TEXT);
+  change(main().querySelector("textarea.yaml"), "version: 2\nrules: []\n", "input");
+  byText("button", "表单").click();
+  await settle();
+  const check = env.calls.findLast((c) => c.url === "/api/rulesets/main/check");
+  assert.deepEqual(check.body, { text: "version: 2\nrules: []\n" });
+  assert.equal(all(".card").length, 2);
+});
+
+test("snippets: three columns, user snippets edit and copy", async () => {
+  await open("#/snippets");
+  assert.deepEqual(all(".column h2").map((e) => e.textContent), ["匹配", "动作", "组合"]);
+  assert.ok(main().querySelector(".dot.user"));
+  byText(".chip", "slow-3s").click();
+  await settle();
+  change(main().querySelector("textarea.yaml"), "action: delay_before\nseconds: 4\n", "input");
+  byText("button", "保存").click();
+  await settle();
+  assert.deepEqual(env.calls.findLast((c) => c.method === "PUT").body, { text: "action: delay_before\nseconds: 4\n", version: "s1" });
+  byText(".chip", "writes").click();
+  await settle();
+  assert.ok(main().querySelector("pre.code"), "builtin snippets are read-only");
+  byText("button", "复制为新片段").click();
+  await settle();
+  const put = env.calls.findLast((c) => c.method === "PUT");
+  assert.equal(put.url, "/api/snippets/match/writes-copy");
+  assert.equal(put.body.version, null);
+});
+
+test("scripts: highlighted, read-only", async () => {
+  await open("#/scripts");
+  assert.ok(main().querySelector(".t-kw"));
+  assert.match(main().querySelector("pre.code").textContent, /DevtestAddon/);
+  assert.equal(all("textarea").length, 0);
+});
+
+test("requests: table, live rows, filters, pause and counters", async () => {
+  await open("#/requests");
+  const rows = () => all("tbody tr").filter((r) => !r.classList.contains("details") && r.closest("table.requests"));
+  assert.equal(rows().length, 1);
+  assert.match(rows()[0].textContent, /03:04:05.678/);
+  rows()[0].click();
+  // The body is shown as text, never as markup.
+  assert.ok(main().textContent.includes("<script>alert(1)</script>"));
+  const [events] = FakeEventSource.open("/api/events");
+  events.emit("request", JSON.stringify({ ...ENTRY, id: "e2", status: 200 }));
+  await batch();
+  assert.equal(rows().length, 2);
+  main().querySelector('input[placeholder="状态"]').value = "5xx";
+  main().querySelector('input[placeholder="状态"]').dispatchEvent(new Event("change"));
+  await settle();
+  assert.equal(env.calls.findLast((c) => c.url.startsWith("/api/requests")).url, "/api/requests?limit=200&status=5xx");
+  events.emit("request", JSON.stringify({ ...ENTRY, id: "e3", status: 200 }));
+  await batch();
+  assert.equal(rows().length, 1, "a live row that does not match the filter is left out");
+  byText("button", "⏸").click();
+  events.emit("request", JSON.stringify({ ...ENTRY, id: "e4" }));
+  await batch();
+  assert.equal(rows().length, 1);
+  assert.ok(byText("button", "▶ 1"));
+  byText("button", "▶ 1").click();
+  await batch();
+  assert.equal(rows().length, 2);
+
+  await new Promise((resolve) => setTimeout(resolve, 2100)); // the counter poll
+  const counter = main().querySelector(".counters-table tbody tr");
+  assert.match(counter.textContent, /delay_before \+ respond/);
+  counter.querySelector("button").click();
+  await settle();
+  assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, { rule: "r", scope: "global" });
+  byText("button", "全部重置").click();
+  await settle();
+  assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, {});
+});
+
+test("verify: sends the form and shows the verdict and command", async () => {
+  await open("#/verify");
+  const form = main().querySelector("form");
+  change(form.querySelector('input[name="count"]'), "2");
+  change(form.querySelector('input[name="statuses"]'), "503, 200");
+  change(form.querySelector('input[name="min_interval"]'), "0.5");
+  form.dispatchEvent(new Event("submit"));
+  await settle();
+  assert.deepEqual(env.calls.findLast((c) => c.url === "/api/verify").body, { profile: "a", count: 2, statuses: "503,200", min_interval: 0.5 });
+  assert.match(main().textContent, /未通过/);
+  assert.match(main().querySelector(".command").textContent, /devtest verify/);
+});
+
+test("logs: tail, follow, search and history", async () => {
+  await open("#/logs");
+  const log = main().querySelector("pre.log");
+  assert.equal(log.textContent, "line 1\nline 2");
+  const [follow] = FakeEventSource.open("/api/logs/a/requests.log/follow");
+  follow.emit("line", "line 3");
+  assert.equal(log.textContent, "line 1\nline 2\nline 3");
+  change(main().querySelector('input[type="search"]'), "found");
+  await settle();
+  assert.equal(log.textContent, "found it");
+  const links = all(".history a").map((a) => a.getAttribute("href"));
+  assert.deepEqual(links, ["/api/logs/a/requests.log?download=1", "/api/logs/a/requests.log.1?download=1"]);
+  assert.match(main().querySelector(".history").textContent, /10.0 MB/);
+});
+
+test("leaving a page closes its live streams", async () => {
+  await open("#/requests");
+  assert.equal(FakeEventSource.open("/api/events").length, 1);
+  await open("#/verify");
+  assert.equal(FakeEventSource.open("/api/").length, 0);
+  assert.deepEqual(failures, []);
+});
+
+// A confirm() that answers `yes` and records what was asked.
+function asking(yes) {
+  const asked = [];
+  globalThis.confirm = (question) => (asked.push(question), yes);
+  return asked;
+}
+
+async function openRules() {
+  await open("#/rules");
+  main().querySelector(".side li").click();
+  await settle();
+}
+
+const statusField = () => all(".card")[0].querySelector('[data-path="rules.0.sequence.0.status"] input');
+
+test("rules: a multi-line value gets a text box and keeps its lines", async () => {
+  rulesetData = { version: 2, rules: [{ id: "x", sequence: [{ action: "respond", status: 500, body: "a\nb" }] }] };
+  try {
+    await openRules();
+    const body = all(".card")[0].querySelector('[data-path="rules.0.sequence.0.body"] textarea');
+    assert.ok(body, "a textarea, not an input");
+    assert.equal(body.value, "a\nb");
+    change(body, "a\nb\nc");
+    byText("button", "保存").click();
+    await settle();
+    assert.deepEqual(env.calls.findLast((c) => c.method === "PUT").body.data.rules[0].sequence[0], { action: "respond", status: 500, body: "a\nb\nc" });
+  } finally {
+    rulesetData = RULESET;
+  }
+});
+
+test("rules: a save that lost a race asks to reload", async () => {
+  await openRules();
+  change(statusField(), "418");
+  putRuleset.push([409, { error: "the file changed since it was read; reload it first" }]);
+  const asked = asking(true);
+  const before = env.calls.filter((c) => c.url === "/api/rulesets/main" && c.method === "GET").length;
+  byText("button", "保存").click();
+  await settle();
+  assert.equal(asked.length, 1, "asked once; the reload does not ask again about the same edit");
+  assert.match(asked[0], /文件已在别处修改/);
+  assert.equal(env.calls.filter((c) => c.url === "/api/rulesets/main" && c.method === "GET").length, before + 1);
+  assert.equal(statusField().value, "503", "reloaded from the server");
+  asking(true);
+});
+
+test("rules: declining the reload keeps the edit", async () => {
+  await openRules();
+  change(statusField(), "418");
+  putRuleset.push([409, { error: "the file changed since it was read; reload it first" }]);
+  asking(false);
+  byText("button", "保存").click();
+  await settle();
+  assert.equal(statusField().value, "418");
+  assert.match(notice(), /保存前需要重新加载/);
+  asking(true);
+});
+
+test("rules: saving from the form warns before dropping comments", async () => {
+  rulesetText = "# keep me\nversion: 2\n";
+  try {
+    await openRules();
+    change(statusField(), "418");
+    const asked = asking(false);
+    const puts = env.calls.filter((c) => c.method === "PUT").length;
+    byText("button", "保存").click();
+    await settle();
+    assert.match(asked[0], /注释/);
+    assert.equal(env.calls.filter((c) => c.method === "PUT").length, puts, "nothing was saved");
+  } finally {
+    rulesetText = RULESET_TEXT;
+    globalThis.confirm = unexpected;
+  }
+});
+
+test("rules: an unsaved edit holds the page until the user agrees to leave", async () => {
+  await openRules();
+  change(statusField(), "418");
+  const asked = asking(false);
+  env.go("#/verify");
+  await settle();
+  assert.match(asked[0], /未保存/);
+  assert.equal(env.location.hash, "#/rules");
+  assert.ok(main().querySelector(".card"), "still on the rules page");
+  asking(true);
+  env.go("#/verify");
+  await settle();
+  assert.equal(all(".card").length, 0);
+});
+
+test("rules: a rule that recent requests show as shadowed is marked", async () => {
+  recentEntries = [{ ...ENTRY, shadowed: [{ rule: "m", ruleset: "main" }, { rule: "r", ruleset: "other" }] }];
+  try {
+    await openRules();
+    const [first, second] = all(".card");
+    assert.equal(first.querySelector(".shadowed"), null, "same id, other ruleset");
+    assert.ok(second.querySelector(".shadowed"));
+  } finally {
+    recentEntries = [ENTRY];
+  }
+});
+
+test("profiles: status events while the editor loads leave one editor that keeps typing", async () => {
+  await open("#/profiles");
+  const start = env.calls.length;
+  const release = hold("GET /api/profiles/a");
+  main().querySelector(".row-head").click();
+  await settle();
+  const [events] = FakeEventSource.open("/api/events");
+  events.emit("status", JSON.stringify({ ...STATUS, state: "stopping" }));
+  events.emit("status", JSON.stringify({ ...STATUS, state: "running" }));
+  release();
+  await settle();
+  assert.equal(env.calls.slice(start).filter((c) => c.method === "GET" && c.url === "/api/profiles/a").length, 1);
+  const area = main().querySelector("textarea.yaml");
+  change(area, "name: a\n# typing\n", "input");
+  events.emit("status", JSON.stringify({ ...STATUS, state: "exited", exit_code: 0 }));
+  await settle();
+  assert.equal(all("textarea.yaml").length, 1);
+  assert.equal(main().querySelector("textarea.yaml"), area, "the same box");
+  assert.equal(area.value, "name: a\n# typing\n");
+  assert.ok(main().querySelector(".dot.off, .dot.bad"));
+  asking(true);
+});
+
+test("leaving a page before it has loaded draws nothing of it and leaves no stream", async () => {
+  const release = hold("GET /api/logs/a/requests.log");
+  env.go("#/logs");
+  await settle();
+  env.go("#/profiles");
+  release();
+  await settle();
+  assert.equal(main().children.length, 1);
+  assert.equal(main().querySelector("h1").textContent, "配置");
+  assert.equal(FakeEventSource.open("/api/logs/").length, 0);
+  assert.equal(main().querySelectorAll("pre.log").length, 0);
+});
+
+test("logs: opening twice quickly keeps only the latest view and one stream", async () => {
+  await open("#/logs");
+  const release = hold("GET /api/logs/a/requests.log");
+  const select = main().querySelector("select");
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  release();
+  await settle();
+  assert.equal(FakeEventSource.open("/api/logs/a/requests.log/follow").length, 1);
+  assert.equal(main().querySelectorAll("pre.log").length, 1);
+  assert.equal(main().querySelector("pre.log").textContent, "line 1\nline 2");
+});
+
+test("logs: lines that arrive while the tail loads are not shown twice", async () => {
+  const release = hold("GET /api/logs/a/requests.log");
+  env.go("#/logs");
+  await settle();
+  const [follow] = FakeEventSource.open("/api/logs/a/requests.log/follow");
+  follow.emit("line", "line 2");
+  follow.emit("line", "line 3");
+  release();
+  await settle();
+  assert.equal(main().querySelector("pre.log").textContent, "line 1\nline 2\nline 3");
+});
+
+test("requests: when loads overlap, the latest filter wins and no live row is lost", async () => {
+  await open("#/requests");
+  const rows = () => all("tbody tr").filter((r) => !r.classList.contains("details") && r.closest("table.requests"));
+  // The first load (5xx) answers after the second (2xx).
+  answerOverride = async (method, url) => {
+    if (url.includes("status=5xx")) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return [200, [ENTRY]];
+    }
+    if (url.includes("status=2xx")) return [200, [{ ...ENTRY, id: "ok", status: 200 }]];
+    return answer(method, url);
+  };
+  try {
+    const status = main().querySelector('input[placeholder="状态"]');
+    change(status, "5xx");
+    change(status, "2xx");
+    const [events] = FakeEventSource.open("/api/events");
+    events.emit("request", JSON.stringify({ ...ENTRY, id: "live", status: 204 }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await batch();
+    assert.deepEqual(failures, []);
+    assert.deepEqual(rows().map((r) => r.querySelector("td.status").textContent), ["204", "200"]);
+  } finally {
+    answerOverride = null;
+  }
+});
+
+test("profiles: text typed while a save is on its way stays unsaved", async () => {
+  await open("#/profiles");
+  main().querySelector(".row-head").click();
+  await settle();
+  const area = () => main().querySelector("textarea.yaml");
+  change(area(), "name: a\n", "input");
+  const release = hold("PUT /api/profiles/a");
+  byText("button", "保存").click();
+  await settle();
+  change(area(), "name: a\n# more\n", "input");
+  release();
+  await settle();
+  assert.equal(area().value, "name: a\n# more\n");
+  assert.equal(byText("button", "保存").disabled, false);
+  const asked = asking(false);
+  env.go("#/verify");
+  await settle();
+  assert.match(asked[0], /未保存/);
+  asking(true);
+  env.go("#/verify");
+  await settle();
+  globalThis.confirm = unexpected;
+});
+
+test("profiles: a file that fails to load is not asked for again on every status event", async () => {
+  await open("#/profiles");
+  const start = env.calls.length;
+  answerOverride = (method, url) => (method === "GET" && url === "/api/profiles/a" ? [500, { error: "boom" }] : answer(method, url));
+  try {
+    main().querySelector(".row-head").click();
+    await settle();
+    const [events] = FakeEventSource.open("/api/events");
+    events.emit("status", JSON.stringify({ ...STATUS, state: "exited", exit_code: 0 }));
+    events.emit("status", JSON.stringify({ ...STATUS, state: "running" }));
+    await settle();
+    assert.equal(env.calls.slice(start).filter((c) => c.method === "GET" && c.url === "/api/profiles/a").length, 1);
+  } finally {
+    answerOverride = null;
+  }
+});
+
+test("rules: going from an edited form to YAML warns about comments", async () => {
+  rulesetText = "# keep me\nversion: 2\n";
+  try {
+    await openRules();
+    change(statusField(), "418");
+    const asked = asking(false);
+    byText("button", "YAML").click();
+    await settle();
+    assert.match(asked[0], /注释/);
+    assert.ok(main().querySelector(".card"), "still the form");
+  } finally {
+    rulesetText = RULESET_TEXT;
+    asking(true);
+    env.go("#/verify");
+    await settle();
+    globalThis.confirm = unexpected;
+  }
+});
+
+test("rules and snippets: switching away from an edit asks first", async () => {
+  await openRules();
+  change(statusField(), "418");
+  let asked = asking(false);
+  main().querySelector(".side li").click();
+  await settle();
+  assert.match(asked[0], /未保存/);
+  assert.equal(statusField().value, "418");
+  asking(true);
+  await open("#/snippets");
+  byText(".chip", "slow-3s").click();
+  await settle();
+  change(main().querySelector("textarea.yaml"), "action: delay_before\n", "input");
+  asked = asking(false);
+  byText(".chip", "writes").click();
+  await settle();
+  assert.match(asked[0], /未保存/);
+  assert.equal(main().querySelector("textarea.yaml").value, "action: delay_before\n");
+  asking(true);
+  env.go("#/verify");
+  await settle();
+  globalThis.confirm = unexpected;
+});
+
+test("logs: a search asks the server once", async () => {
+  await open("#/logs");
+  const start = env.calls.length;
+  // Enter in a search box fires "search" as well as "change".
+  change(main().querySelector('input[type="search"]'), "found", "search");
+  change(main().querySelector('input[type="search"]'), "found", "change");
+  await settle();
+  assert.equal(env.calls.slice(start).filter((c) => c.url.includes("?q=")).length, 1);
+});

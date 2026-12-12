@@ -1,0 +1,1793 @@
+// devtest UI: native JavaScript, no build step (spec §12).
+// Everything shown from the server is added as text nodes, not parsed as markup.
+
+import {
+  bytes,
+  closestPath,
+  entryMatches,
+  formatValue,
+  move,
+  overlap,
+  parseValue,
+  pathKey,
+  resultOf,
+  shortTime,
+  statusList,
+  stepTitle,
+  tokens,
+} from "./lib.js";
+
+// ---------------------------------------------------------------- basics
+
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  let value;
+  for (const [key, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (key === "class") el.className = v;
+    else if (key === "value") value = v;
+    else if (key === "checked") el.checked = Boolean(v);
+    else if (key.startsWith("on")) el.addEventListener(key.slice(2), v);
+    else el.setAttribute(key, v === true ? "" : String(v));
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : String(kid));
+  }
+  if (value !== undefined) el.value = value;
+  return el;
+}
+
+const spacer = () => h("span", { class: "grow" });
+
+async function api(method, path, body) {
+  const init = { method, headers: {} };
+  if (method !== "GET") {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body ?? {});
+  }
+  let response;
+  try {
+    response = await fetch(path, init);
+  } catch {
+    return { ok: false, status: 0, data: { error: "无法连接到 devtest" } };
+  }
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = { error: `HTTP ${response.status}` };
+  }
+  return { ok: response.ok, status: response.status, data };
+}
+
+const enc = encodeURIComponent;
+
+let noticeTimer;
+function notice(text, kind = "error") {
+  const box = document.getElementById("notice");
+  box.replaceChildren(h("div", { class: `toast ${kind}`, onclick: () => box.replaceChildren() }, text));
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => box.replaceChildren(), kind === "error" ? 10000 : 3000);
+}
+
+function failed(result) {
+  const data = result.data || {};
+  if (data.problems && data.problems.length) {
+    notice(data.problems.map(problemText).join("\n"));
+  } else {
+    notice(data.error || `HTTP ${result.status}`);
+  }
+}
+
+function problemText(p) {
+  const where = p.line ? `${p.file}:${p.line}` : p.file;
+  const path = p.path && p.path.length ? ` ${pathKey(p.path)}` : "";
+  return `${where}${path}: ${p.message}`;
+}
+
+async function copy(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+    button.classList.add("done");
+    setTimeout(() => button.classList.remove("done"), 1200);
+  } catch {
+    notice("无法复制，请手动选择");
+  }
+}
+
+function copyButton(get) {
+  const button = h("button", { class: "icon", title: "复制", type: "button" }, "⧉");
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    copy(get(), button);
+  });
+  return button;
+}
+
+function codeBlock(text, language) {
+  const pre = h("pre", { class: "code" });
+  for (const [kind, part] of tokens(text, language)) {
+    pre.append(kind ? h("span", { class: `t-${kind}` }, part) : part);
+  }
+  return pre;
+}
+
+function select(options, value, onchange, props = {}) {
+  return h(
+    "select",
+    { ...props, value, onchange: (e) => onchange(e.target.value) },
+    options.map((o) => (Array.isArray(o) ? h("option", { value: o[0] }, o[1]) : h("option", { value: o }, o))),
+  );
+}
+
+// A page's resources: closed when the page is left.
+// A page's resources: closed when the page is left. Pages load asynchronously, so a page
+// checks ``ended`` after each wait, and anything it opens late is closed at once.
+class Life {
+  constructor() {
+    this.cleanups = [];
+    this.ended = false;
+    this.dirty = () => false;
+  }
+  add(fn) {
+    if (this.ended) fn();
+    else this.cleanups.push(fn);
+  }
+  source(url, handlers) {
+    const source = new EventSource(url);
+    for (const [event, fn] of Object.entries(handlers)) {
+      source.addEventListener(event, (e) => {
+        if (!this.ended) fn(e.data);
+      });
+    }
+    this.add(() => source.close());
+    return source;
+  }
+  every(ms, fn) {
+    if (this.ended) return;
+    const id = setInterval(fn, ms);
+    this.add(() => clearInterval(id));
+  }
+  end() {
+    this.ended = true;
+    for (const fn of this.cleanups.splice(0)) fn();
+  }
+}
+
+const STATE_CLASS = {
+  running: "ok",
+  starting: "busy",
+  stopping: "busy",
+  exited: "bad",
+  stopped: "off",
+};
+
+const dot = (state) => h("span", { class: `dot ${STATE_CLASS[state] || "off"}`, title: state });
+
+// ---------------------------------------------------------------- 配置 (profiles)
+
+async function profilesPage(main, life) {
+  let profiles = [];
+  let templates = [];
+  const open = new Set();
+  const errors = new Map(); // name -> {error, output}: the last start that failed
+  // name -> {text, version, problems, dirty, restart, saving} or {loading: true}; kept
+  // across re-renders so a status change never resets what is being typed.
+  const editors = new Map();
+  const editorBoxes = new Map(); // name -> the editor's element, drawn once per load
+  let creating = false;
+
+  const list = h("div", { class: "list" });
+  const form = h("div");
+  const newButton = h("button", { class: "primary", onclick: () => showCreate(true) }, "新建");
+  main.append(
+    h(
+      "header",
+      { class: "bar" },
+      h("h1", {}, "配置"),
+      spacer(),
+      h("a", { href: "/ca.pem", download: "devtest-ca.pem", title: "CA 证书 (PEM)" }, "CA .pem"),
+      h("a", { href: "/ca.cer", download: "devtest-ca.cer", title: "CA 证书 (Windows)" }, "CA .cer"),
+      newButton,
+    ),
+    form,
+    list,
+  );
+  life.dirty = () => [...editors.values()].some((e) => e.dirty);
+
+  async function load() {
+    const result = await api("GET", "/api/profiles");
+    if (life.ended) return;
+    if (!result.ok) return failed(result);
+    profiles = result.data;
+    render();
+  }
+
+  // Rows are kept and updated in place, so a status change never moves the editor (moving
+  // an element takes away its focus).
+  const rows = new Map(); // name -> {box, head, body, info}
+
+  function render() {
+    newButton.hidden = profiles.length === 0 && !creating;
+    if (profiles.length === 0 && !creating) {
+      rows.clear();
+      list.replaceChildren(h("div", { class: "empty" }, h("button", { class: "primary big", onclick: () => showCreate(true) }, "新建配置")));
+      return;
+    }
+    const names = new Set(profiles.map((p) => p.name));
+    for (const name of [...rows.keys()]) {
+      if (!names.has(name)) {
+        rows.delete(name);
+        editors.delete(name);
+        editorBoxes.delete(name);
+        open.delete(name);
+      }
+    }
+    const boxes = profiles.map(update);
+    const shown = list.children;
+    if (shown.length !== boxes.length || boxes.some((box, i) => shown[i] !== box)) {
+      list.replaceChildren(...boxes);
+    }
+  }
+
+  function toggle(name) {
+    if (open.has(name)) {
+      const editor = editors.get(name);
+      if (editor && editor.dirty && !confirm("有未保存的修改，确定收起？")) return;
+      open.delete(name);
+      editors.delete(name);
+      editorBoxes.delete(name);
+    } else {
+      open.add(name);
+    }
+    render();
+  }
+
+  function update(p) {
+    let r = rows.get(p.name);
+    if (!r) {
+      r = { box: h("div", { class: "row" }), head: h("div", { class: "row-head", onclick: () => toggle(p.name) }), body: null, info: null };
+      r.box.append(r.head);
+      rows.set(p.name, r);
+    }
+    const isOpen = open.has(p.name);
+    r.box.className = `row ${isOpen ? "open" : ""}`;
+    r.head.replaceChildren(...headOf(p, isOpen));
+    if (isOpen) {
+      if (!editors.has(p.name)) loadEditor(p.name);
+      if (!editorBoxes.has(p.name)) editorBoxes.set(p.name, h("div"));
+      const box = editorBoxes.get(p.name);
+      if (!r.body || r.body.lastChild !== box) {
+        r.info = h("div");
+        r.body = h("div", { class: "row-body" }, r.info, box);
+        r.box.replaceChildren(r.head, r.body);
+      }
+      r.info.replaceChildren(...infoOf(p));
+    } else if (r.body) {
+      r.body = null;
+      r.box.replaceChildren(r.head);
+    }
+    return r.box;
+  }
+
+  function headOf(p, isOpen) {
+    const state = p.status.state;
+    const live = state === "running" || state === "starting";
+    const busy = state === "starting" || state === "stopping";
+    const button = h(
+      "button",
+      {
+        class: live ? "icon stop" : "icon start",
+        title: live ? "停止" : "启动",
+        disabled: busy || !p.valid,
+        onclick: async (e) => {
+          e.stopPropagation();
+          await startStop(p, live);
+        },
+      },
+      live ? "■" : "▶",
+    );
+    return [
+      dot(state),
+      h("strong", {}, p.name),
+      h("span", { class: "muted mono" }, p.modes.map((m) => m.port).join(", ")),
+      p.valid ? null : h("span", { class: "bad-text", title: "配置文件有错误" }, "⚠"),
+      spacer(),
+      button,
+      h("span", { class: "chevron" }, isOpen ? "▾" : "▸"),
+    ];
+  }
+
+  function infoOf(p) {
+    const out = [];
+    const err = errors.get(p.name);
+    if (err) {
+      out.push(h("div", { class: "error-box" }, h("div", {}, err.error), err.output ? h("pre", { class: "code" }, err.output) : null));
+    } else if (p.status.state === "exited" && p.status.output) {
+      out.push(h("div", { class: "error-box" }, h("div", {}, `exit ${p.status.exit_code}`), h("pre", { class: "code" }, p.status.output)));
+    }
+    if (p.command) {
+      out.push(h("div", { class: "command" }, h("code", {}, p.command), copyButton(() => p.command)));
+    }
+    return out;
+  }
+
+  function drawEditor(name) {
+    const editor = editors.get(name);
+    const box = editorBoxes.get(name);
+    if (!editor || editor.loading || !box) return;
+    const save = h("button", { class: "primary", disabled: !editor.dirty || editor.saving, onclick: () => saveProfile(name) }, "保存");
+    const area = h("textarea", {
+      class: "yaml",
+      spellcheck: "false",
+      rows: Math.min(24, editor.text.split("\n").length + 1),
+      value: editor.text,
+      oninput: (e) => {
+        editor.text = e.target.value;
+        editor.dirty = true;
+        save.disabled = editor.saving;
+      },
+    });
+    box.replaceChildren(
+      area,
+      problemsList(editor.problems),
+      h(
+        "div",
+        { class: "bar" },
+        editor.restart ? h("span", { class: "warn-text", title: "需重启" }, "⟳") : null,
+        spacer(),
+        h("button", { class: "danger", onclick: () => remove(name) }, "删除"),
+        save,
+      ),
+    );
+  }
+
+  async function loadEditor(name) {
+    editors.set(name, { loading: true });
+    const result = await api("GET", `/api/profiles/${enc(name)}`);
+    if (life.ended || editors.get(name)?.loading !== true) return;
+    if (!result.ok) {
+      // Kept, so that status events do not ask again and repeat the error.
+      editors.set(name, { failed: true });
+      editorBoxes.get(name)?.replaceChildren(h("p", { class: "muted" }, "读取失败，收起后重试"));
+      return failed(result);
+    }
+    editors.set(name, { text: result.data.text, version: result.data.version, problems: result.data.problems, dirty: false, restart: false, saving: false });
+    drawEditor(name);
+  }
+
+  async function saveProfile(name) {
+    const editor = editors.get(name);
+    if (editor.saving) return;
+    editor.saving = true;
+    drawEditor(name);
+    const sent = editor.text;
+    const result = await api("PUT", `/api/profiles/${enc(name)}`, { text: sent, version: editor.version });
+    editor.saving = false;
+    if (life.ended) return;
+    if (result.status === 422) {
+      editor.problems = result.data.problems;
+      return drawEditor(name);
+    }
+    if (result.status === 409) {
+      drawEditor(name);
+      return conflict(() => {
+        editors.delete(name);
+        editorBoxes.delete(name);
+        load();
+      });
+    }
+    if (!result.ok) {
+      drawEditor(name);
+      return failed(result);
+    }
+    // Text typed while the save was on its way stays unsaved.
+    Object.assign(editor, { version: result.data.version, problems: [], dirty: editor.text !== sent, restart: result.data.restart_needed });
+    drawEditor(name);
+    notice("已保存", "ok");
+    load();
+  }
+
+  async function remove(name) {
+    const editor = editors.get(name);
+    if (!confirm(`删除配置 ${name}？`)) return;
+    const result = await api("DELETE", `/api/profiles/${enc(name)}`, { version: editor?.version ?? null });
+    if (life.ended) return;
+    if (result.status === 409 && /changed|removed/.test(result.data.error || "")) {
+      return conflict(() => {
+        editors.delete(name);
+        editorBoxes.delete(name);
+        load();
+      });
+    }
+    if (!result.ok) return failed(result);
+    editors.delete(name);
+    editorBoxes.delete(name);
+    open.delete(name);
+    load();
+  }
+
+  async function startStop(p, live) {
+    errors.delete(p.name);
+    p.status.state = live ? "stopping" : "starting";
+    render();
+    const result = live
+      ? await api("POST", `/api/profiles/${enc(p.name)}/stop`)
+      : await api("POST", `/api/profiles/${enc(p.name)}/start`);
+    if (life.ended) return;
+    if (!result.ok) {
+      const data = result.data || {};
+      const error = data.problems ? data.problems.map(problemText).join("\n") : data.error || `HTTP ${result.status}`;
+      errors.set(p.name, { error, output: data.output || "" });
+      open.add(p.name);
+    } else {
+      const editor = editors.get(p.name);
+      if (editor) editor.restart = false;
+      drawEditor(p.name);
+    }
+    load();
+  }
+
+  async function showCreate(show) {
+    creating = show;
+    if (!show) {
+      form.replaceChildren();
+      return render();
+    }
+    if (!templates.length) {
+      const result = await api("GET", "/api/templates");
+      if (life.ended) return;
+      if (!result.ok) return failed(result);
+      templates = result.data;
+    }
+    let template = templates[0].name;
+    const name = h("input", { placeholder: "名称", required: true });
+    const origins = h("textarea", { class: "mono", rows: 2 });
+    const originsBox = h("div", { class: "field" }, origins);
+    const preview = h("div");
+    const pick = (value) => {
+      template = value;
+      const t = templates.find((x) => x.name === value);
+      const reverse = t.modes.filter((m) => "reverse" in m);
+      originsBox.hidden = reverse.length === 0;
+      origins.rows = Math.max(1, reverse.length);
+      origins.placeholder = reverse.map((m) => m.reverse).join("\n");
+      preview.replaceChildren(codeBlock(t.text, "yaml"));
+    };
+    const submit = async (event) => {
+      event.preventDefault();
+      const lines = origins.value.split("\n").map((s) => s.trim()).filter(Boolean);
+      const result = await api("POST", "/api/profiles", { template, name: name.value.trim(), origins: originsBox.hidden ? [] : lines });
+      if (life.ended) return;
+      if (!result.ok) return failed(result);
+      open.add(result.data.name);
+      showCreate(false);
+      load();
+    };
+    form.replaceChildren(
+      h(
+        "form",
+        { class: "panel create", onsubmit: submit },
+        h("div", { class: "bar" }, select(templates.map((t) => t.name), template, pick), name, spacer(), h("button", { type: "button", onclick: () => showCreate(false) }, "取消"), h("button", { class: "primary", type: "submit" }, "创建")),
+        originsBox,
+        preview,
+      ),
+    );
+    pick(template);
+    name.focus();
+    render();
+  }
+
+  life.source("/api/events", {
+    status: (data) => {
+      const status = JSON.parse(data);
+      const p = profiles.find((x) => x.name === status.name);
+      if (!p || sameStatus(p.status, status)) return;
+      p.status = status;
+      render(); // the editor element is kept, so typing goes on undisturbed
+    },
+  });
+  await load();
+}
+
+function sameStatus(a, b) {
+  return Object.keys({ ...a, ...b }).every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
+}
+
+// The file changed elsewhere since it was read: offer to load the new one. Saying no keeps
+// the edits on screen, to copy before loading.
+function conflict(reload) {
+  if (confirm("文件已在别处修改。重新加载会丢掉这里的修改，现在重新加载？")) reload();
+  else notice("文件已在别处修改，保存前需要重新加载");
+}
+
+// ---------------------------------------------------------------- 规则 (rules)
+
+const MATCH_KEYS = ["use", "path", "path_regex", "methods", "host", "listener", "query", "headers", "body", "response"];
+const TRIGGER_KEYS = ["start_at", "every_nth", "probability", "seed", "window"];
+const ACTIONS = ["respond", "timeout", "disconnect", "delay_before", "delay_after", "slow_body", "truncate", "malform", "patch_json", "set_header", "remove_header", "redirect", "passthrough"];
+const AFTER = ["passthrough", "repeat_last", "cycle"];
+
+async function rulesPage(main, life) {
+  let sets = [];
+  let snippets = { match: [], action: [], combo: [] };
+  // {name, version, data, text, mode, dirty, formTouched, saving, problems, shadowed}
+  let current = null;
+  const aside = h("aside", { class: "side" });
+  const editor = h("section", { class: "editor" });
+  main.append(h("div", { class: "split" }, aside, editor));
+  life.dirty = () => Boolean(current && current.dirty);
+  let newInput = null;
+
+  async function loadList() {
+    const [rs, sn] = await Promise.all([api("GET", "/api/rulesets"), api("GET", "/api/snippets")]);
+    if (life.ended) return;
+    if (!rs.ok) return failed(rs);
+    sets = rs.data;
+    if (sn.ok) snippets = sn.data;
+    renderList();
+  }
+
+  function renderList() {
+    newInput = h("input", { placeholder: "新规则集", class: "small" });
+    const create = async (e) => {
+      e.preventDefault();
+      const name = newInput.value.trim();
+      if (!name) return newInput.focus();
+      if (current && current.dirty && !confirm("有未保存的修改，确定切换？")) return;
+      const result = await api("POST", "/api/rulesets", { name });
+      if (life.ended) return;
+      if (!result.ok) return failed(result);
+      if (current) current.dirty = false;
+      await loadList();
+      openSet(name);
+    };
+    aside.replaceChildren(
+      h("h1", {}, "规则"),
+      h(
+        "ul",
+        { class: "nav-list" },
+        sets.map((s) =>
+          h(
+            "li",
+            { class: current && current.name === s.name ? "active" : "", onclick: () => openSet(s.name) },
+            h("span", {}, s.name),
+            spacer(),
+            s.problems.length ? h("span", { class: "dot bad", title: "有错误" }) : h("span", { class: "muted" }, s.rules ?? ""),
+          ),
+        ),
+      ),
+      h("form", { class: "bar", onsubmit: create }, newInput, h("button", { type: "submit", class: "icon", title: "新建" }, "+")),
+    );
+  }
+
+  let opening = 0;
+  async function openSet(name, { keepMode = false } = {}) {
+    if (current && current.dirty && !confirm("有未保存的修改，确定放弃？")) return;
+    const mine = ++opening;
+    const [result, recent] = await Promise.all([api("GET", `/api/rulesets/${enc(name)}`), api("GET", "/api/requests?limit=500")]);
+    if (life.ended || mine !== opening) return;
+    if (!result.ok) return failed(result);
+    const r = result.data;
+    const usable = r.data && typeof r.data === "object";
+    const mode = usable ? (keepMode && current ? current.mode : "form") : "yaml";
+    current = { name, version: r.version, data: r.data, text: r.text, mode, dirty: false, edits: 0, formTouched: false, saving: false, problems: r.problems, shadowed: shadowedRules(recent.ok ? recent.data : [], name) };
+    renderList();
+    renderEditor();
+  }
+
+  // Rules whose terminal action lost to an earlier rule's in recent requests (spec §3.3).
+  function shadowedRules(entries, ruleset) {
+    const out = new Set();
+    for (const entry of entries) {
+      for (const s of Array.isArray(entry.shadowed) ? entry.shadowed : []) {
+        if (s && s.ruleset === ruleset) out.add(s.rule);
+      }
+    }
+    return out;
+  }
+
+  function changed() {
+    current.dirty = true;
+    current.edits++;
+    if (current.mode === "form") current.formTouched = true;
+    if (saveButton) saveButton.disabled = current.saving;
+  }
+
+  let saveButton = null;
+
+  function renderEditor() {
+    if (!current) {
+      editor.replaceChildren(sets.length ? h("div", { class: "empty" }) : h("div", { class: "empty" }, h("button", { class: "primary big", onclick: () => newInput && newInput.focus() }, "新建规则集")));
+      return;
+    }
+    saveButton = h("button", { class: "primary", disabled: !current.dirty || current.saving, onclick: save }, "保存");
+    const toggle = h(
+      "div",
+      { class: "segmented" },
+      h("button", { class: current.mode === "form" ? "on" : "", onclick: () => switchMode("form") }, "表单"),
+      h("button", { class: current.mode === "yaml" ? "on" : "", onclick: () => switchMode("yaml") }, "YAML"),
+    );
+    const body = current.mode === "form" ? formView() : yamlView();
+    editor.replaceChildren(
+      h("header", { class: "bar" }, h("h2", {}, current.name), toggle, spacer(), h("button", { class: "danger", onclick: removeSet }, "删除"), saveButton),
+      problemsList(current.problems, current.mode === "yaml" ? jumpToLine : null, `rules/${current.name}.yaml`),
+      body,
+    );
+    if (current.mode === "form") markProblems(body);
+  }
+
+  async function switchMode(mode) {
+    const cur = current;
+    if (mode === cur.mode) return;
+    if (mode === "yaml") {
+      if (cur.formTouched) {
+        if (/(^|\s)#/m.test(cur.text) && !confirm("表单的修改写成 YAML 时会去掉注释，继续？")) return;
+        const result = await api("POST", `/api/rulesets/${enc(cur.name)}/check`, { data: cur.data });
+        if (life.ended || current !== cur) return;
+        if (!result.ok) return failed(result);
+        current.text = result.data.text;
+        current.problems = result.data.problems;
+      }
+    } else {
+      const result = await api("POST", `/api/rulesets/${enc(cur.name)}/check`, { text: cur.text });
+      if (life.ended || current !== cur) return;
+      if (!result.ok) return failed(result);
+      if (result.data.data === null || typeof result.data.data !== "object") {
+        current.problems = result.data.problems;
+        return renderEditor();
+      }
+      current.data = result.data.data;
+      current.problems = result.data.problems;
+    }
+    current.formTouched = false;
+    current.mode = mode;
+    renderEditor();
+  }
+
+  async function save() {
+    if (current.saving) return;
+    // The text keeps comments and layout; the form's data is written out afresh, so send it
+    // only when the form was edited.
+    const asData = current.mode === "form" && current.formTouched;
+    if (asData && /(^|\s)#/m.test(current.text) && !confirm("从表单保存会去掉 YAML 里的注释，继续？")) return;
+    const body = asData ? { data: current.data, version: current.version } : { text: current.text, version: current.version };
+    const saving = current;
+    const edits = current.edits;
+    saving.saving = true;
+    saveButton.disabled = true;
+    const result = await api("PUT", `/api/rulesets/${enc(saving.name)}`, body);
+    saving.saving = false;
+    if (life.ended || current !== saving) return;
+    if (result.status === 422) {
+      current.problems = result.data.problems;
+      renderEditor();
+      if (current.mode === "yaml") {
+        const line = current.problems.find((p) => p.line && p.file === `rules/${current.name}.yaml`);
+        if (line) jumpToLine(line.line);
+      } else {
+        const first = editor.querySelector(".bad");
+        if (first) first.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+      return;
+    }
+    if (result.status === 409) {
+      renderEditor();
+      return conflict(() => {
+        current.dirty = false;
+        openSet(current.name, { keepMode: true });
+      });
+    }
+    if (!result.ok) {
+      renderEditor();
+      return failed(result);
+    }
+    const bad = result.data.reloaded.filter((r) => !r.ok);
+    notice(bad.length ? `已保存，${bad.map((r) => r.profile).join(", ")} 重新加载失败` : "已保存", bad.length ? "error" : "ok");
+    if (current.edits !== edits) {
+      // Edits made while the save was on its way stay unsaved, on top of the saved version.
+      current.version = result.data.version;
+      renderEditor();
+    } else {
+      current.dirty = false;
+      await openSet(current.name, { keepMode: true });
+    }
+    loadList();
+  }
+
+  async function removeSet() {
+    if (!confirm(`删除规则集 ${current.name}？`)) return;
+    const result = await api("DELETE", `/api/rulesets/${enc(current.name)}`, { version: current.version });
+    if (life.ended) return;
+    if (!result.ok) return failed(result);
+    current = null;
+    await loadList();
+    renderEditor();
+  }
+
+  // ------------------------------------------------ YAML view
+
+  let yamlArea = null;
+
+  function yamlView() {
+    const own = current.problems.filter((p) => p.file === `rules/${current.name}.yaml`);
+    const badLines = new Set(own.map((p) => p.line).filter(Boolean));
+    const gutter = h("div", { class: "gutter mono" });
+    const drawGutter = () => {
+      const count = current.text.split("\n").length;
+      gutter.replaceChildren(...Array.from({ length: count }, (_, i) => h("div", { class: badLines.has(i + 1) ? "bad-line" : "" }, i + 1)));
+    };
+    yamlArea = h("textarea", {
+      class: "yaml",
+      spellcheck: "false",
+      wrap: "off",
+      value: current.text,
+      oninput: (e) => {
+        current.text = e.target.value;
+        changed();
+        drawGutter();
+      },
+      onscroll: (e) => (gutter.scrollTop = e.target.scrollTop),
+      onkeydown: (e) => {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          e.target.setRangeText("  ", e.target.selectionStart, e.target.selectionEnd, "end");
+          e.target.dispatchEvent(new Event("input"));
+        }
+      },
+    });
+    drawGutter();
+    return h("div", { class: "yaml-box" }, gutter, yamlArea);
+  }
+
+  function jumpToLine(line) {
+    if (!yamlArea || !line) return;
+    const lines = current.text.split("\n");
+    const offset = lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0);
+    yamlArea.focus();
+    yamlArea.setSelectionRange(offset, offset + (lines[line - 1] || "").length);
+    yamlArea.scrollTop = Math.max(0, (line - 5) * 20);
+  }
+
+  // ------------------------------------------------ form view
+
+  function formView() {
+    const data = current.data;
+    if (!data || !Array.isArray(data.rules)) {
+      return h("div", { class: "empty" }, h("button", { onclick: () => switchMode("yaml") }, "YAML"));
+    }
+    return h(
+      "div",
+      { class: "form" },
+      palette(),
+      data.rules.map((rule, i) => ruleCard(rule, i)),
+      h("button", { class: "add-rule", onclick: addRule }, "+ 规则"),
+    );
+  }
+
+  function palette() {
+    const chip = (kind, name) =>
+      h(
+        "span",
+        {
+          class: `chip ${kind}`,
+          draggable: "true",
+          title: `${kind}/${name}`,
+          ondragstart: (e) => {
+            e.dataTransfer.setData(`text/x-snippet-${kind}`, `${kind}/${name}`);
+            e.dataTransfer.effectAllowed = "copy";
+          },
+        },
+        name,
+      );
+    return h(
+      "div",
+      { class: "palette" },
+      ["match", "action", "combo"].map((kind) => h("div", { class: "palette-row" }, (snippets[kind] || []).map((s) => chip(kind, s.name)))),
+    );
+  }
+
+  function addRule() {
+    const ids = new Set(current.data.rules.map((r) => r && r.id));
+    let n = current.data.rules.length + 1;
+    while (ids.has(`rule-${n}`)) n++;
+    current.data.rules.push({ id: `rule-${n}`, match: { path: "/" }, sequence: [{ action: "respond", status: 503 }] });
+    changed();
+    renderEditor();
+  }
+
+  function ruleCard(rule, i) {
+    const base = ["rules", i];
+    if (!rule || typeof rule !== "object") {
+      return h("div", { class: "card", "data-path": pathKey(base) }, formatValue(rule));
+    }
+    const set = (key, value) => {
+      if (value === "" || value === undefined) delete rule[key];
+      else rule[key] = value;
+      changed();
+    };
+    const enabled = rule.enabled !== false;
+    const head = h(
+      "div",
+      {
+        class: "card-head",
+        ondragover: (e) => dropKind(e, "combo") && e.preventDefault(),
+        ondrop: (e) => {
+          const name = snippetDrop(e, "combo");
+          if (name) {
+            rule.use = name;
+            changed();
+            renderEditor();
+          }
+        },
+      },
+      h("input", { class: "id", value: rule.id ?? "", placeholder: "id", "data-path": pathKey([...base, "id"]), oninput: (e) => set("id", e.target.value) }),
+      select(["request", "response"], rule.phase || "request", (v) => (set("phase", v === "request" ? undefined : v), renderEditor()), { "data-path": pathKey([...base, "phase"]) }),
+      h("input", { class: "scope", value: rule.scope ?? "", placeholder: "global", title: "scope", "data-path": pathKey([...base, "scope"]), oninput: (e) => set("scope", e.target.value.trim()) }),
+      typeof rule.use === "string"
+        ? h("span", { class: "chip combo", "data-path": pathKey([...base, "use"]) }, rule.use, h("button", { class: "x", onclick: () => (delete rule.use, changed(), renderEditor()) }, "×"))
+        : null,
+      current.shadowed.has(rule.id) ? h("span", { class: "warn-text shadowed", title: "被前面的终结规则遮住" }, "◐") : null,
+      spacer(),
+      h("label", { class: "switch", title: enabled ? "已启用" : "已停用" }, h("input", { type: "checkbox", checked: enabled, onchange: (e) => (set("enabled", e.target.checked ? undefined : false), renderEditor()) }), h("span", {})),
+      h("button", { class: "icon", title: "删除规则", onclick: () => (current.data.rules.splice(i, 1), changed(), renderEditor()) }, "×"),
+    );
+    return h(
+      "div",
+      { class: `card ${enabled ? "" : "disabled"}`, "data-path": pathKey(base) },
+      head,
+      h("div", { class: "card-body" }, h("div", { class: "match-col" }, h("h3", {}, "匹配"), matchView(rule, base)), h("div", { class: "seq-col" }, h("h3", {}, "序列"), sequenceView(rule, base))),
+    );
+  }
+
+  function matchView(rule, base) {
+    const many = Array.isArray(rule.match);
+    const conditions = many ? rule.match : rule.match === undefined ? [] : [rule.match];
+    const write = (list) => {
+      if (list.length === 0) delete rule.match;
+      else rule.match = list.length === 1 && !many ? list[0] : list;
+      changed();
+    };
+    const box = h("div", {
+      class: "match",
+      ondragover: (e) => dropKind(e, "match") && e.preventDefault(),
+      ondrop: (e) => {
+        const name = snippetDrop(e, "match");
+        if (!name) return;
+        // Into an empty condition, else as one more alternative: never narrows a condition.
+        const list = conditions.slice();
+        const last = list[list.length - 1];
+        if (last && typeof last === "object" && !Array.isArray(last) && Object.keys(last).length === 0) {
+          last.use = name;
+        } else {
+          list.push({ use: name });
+        }
+        write(list);
+        renderEditor();
+      },
+    });
+    conditions.forEach((condition, k) => {
+      const path = many ? [...base, "match", k] : [...base, "match"];
+      if (k > 0) box.append(h("div", { class: "or" }, "或"));
+      box.append(
+        h(
+          "div",
+          { class: "condition", "data-path": pathKey(path) },
+          condition && typeof condition === "object"
+            ? kvEditor(condition, path, MATCH_KEYS, changed)
+            : h("span", { class: "mono" }, formatValue(condition)),
+          conditions.length > 1 || Object.keys(condition || {}).length === 0
+            ? h("button", { class: "icon x", title: "删除", onclick: () => (write(conditions.filter((_, j) => j !== k)), renderEditor()) }, "×")
+            : null,
+        ),
+      );
+    });
+    if (conditions.length === 0) box.append(h("div", { class: "muted any" }, "*"));
+    box.append(h("button", { class: "link", onclick: () => (write([...conditions, {}]), renderEditor()) }, conditions.length ? "+ 或" : "+ 条件"));
+    return box;
+  }
+
+  function sequenceView(rule, base) {
+    if (rule.sequence !== undefined && !Array.isArray(rule.sequence)) {
+      return h("span", { class: "mono", "data-path": pathKey([...base, "sequence"]) }, formatValue(rule.sequence));
+    }
+    const steps = rule.sequence || [];
+    const keep = () => {
+      if (steps.length) rule.sequence = steps;
+      else delete rule.sequence;
+    };
+    const row = h("div", { class: "steps" });
+    const dropAt = (e, at) => {
+      e.preventDefault();
+      const from = e.dataTransfer.getData("text/x-step");
+      if (from) {
+        const [rule2, index] = from.split(":").map(Number);
+        if (rule2 !== base[1]) return;
+        const moved = move(steps, index, at);
+        steps.splice(0, steps.length, ...moved);
+      } else {
+        const name = snippetDrop(e, "action");
+        if (!name) return;
+        steps.splice(at, 0, { use: name });
+      }
+      keep();
+      changed();
+      renderEditor();
+    };
+    const accepts = (e) => e.dataTransfer.types.includes("text/x-step") || dropKind(e, "action");
+    steps.forEach((step, j) => {
+      const path = [...base, "sequence", j];
+      row.append(
+        h(
+          "div",
+          {
+            class: "step",
+            "data-path": pathKey(path),
+            ondragover: (e) => accepts(e) && (e.preventDefault(), e.currentTarget.classList.add("drop")),
+            ondragleave: (e) => e.currentTarget.classList.remove("drop"),
+            ondrop: (e) => dropAt(e, j),
+          },
+          h("div", { class: "step-head" }, h(
+              "span",
+              {
+                class: "grip",
+                draggable: "true",
+                title: "拖动排序",
+                ondragstart: (e) => {
+                  e.dataTransfer.setData("text/x-step", `${base[1]}:${j}`);
+                  e.dataTransfer.setDragImage(e.target.closest(".step"), 10, 10);
+                  e.dataTransfer.effectAllowed = "move";
+                },
+              },
+              "⋮⋮",
+            ), h("strong", {}, stepTitle(step)), spacer(), h("button", { class: "icon x", title: "删除", onclick: () => (steps.splice(j, 1), keep(), changed(), renderEditor()) }, "×")),
+          stepBody(step, path),
+        ),
+      );
+    });
+    row.append(
+      h(
+        "div",
+        {
+          class: "step add",
+          ondragover: (e) => accepts(e) && (e.preventDefault(), e.currentTarget.classList.add("drop")),
+          ondragleave: (e) => e.currentTarget.classList.remove("drop"),
+          ondrop: (e) => dropAt(e, steps.length),
+          onclick: () => (steps.push({ action: "respond", status: 503 }), keep(), changed(), renderEditor()),
+          title: "添加步骤",
+        },
+        "+",
+      ),
+    );
+    const trigger = rule.trigger && typeof rule.trigger === "object" ? rule.trigger : {};
+    return h(
+      "div",
+      {},
+      row,
+      h(
+        "div",
+        { class: "after" },
+        h("span", { class: "muted" }, "之后"),
+        select(AFTER, rule.after_sequence || "passthrough", (v) => {
+          if (v === "passthrough") delete rule.after_sequence;
+          else rule.after_sequence = v;
+          changed();
+        }, { "data-path": pathKey([...base, "after_sequence"]) }),
+        h("span", { class: "muted" }, "触发"),
+        h(
+          "div",
+          { class: "trigger", "data-path": pathKey([...base, "trigger"]) },
+          kvEditor(trigger, [...base, "trigger"], TRIGGER_KEYS, () => {
+            if (Object.keys(trigger).length) rule.trigger = trigger;
+            else delete rule.trigger;
+            changed();
+          }),
+        ),
+      ),
+    );
+  }
+
+  function stepBody(step, path) {
+    if (!step || typeof step !== "object") return h("span", { class: "mono" }, formatValue(step));
+    if (Array.isArray(step.actions)) {
+      return h(
+        "div",
+        {},
+        kvEditor(step, path, ["repeat"], changed, (key) => key !== "actions"),
+        step.actions.map((a, k) =>
+          h(
+            "div",
+            { class: "sub-action", "data-path": pathKey([...path, "actions", k]) },
+            h("button", { class: "icon x", title: "删除", onclick: () => (step.actions.splice(k, 1), changed(), renderEditor()) }, "×"),
+            actionEditor(a, [...path, "actions", k]),
+          ),
+        ),
+        h("button", { class: "link", onclick: () => (step.actions.push({ action: "delay_before", seconds: 1 }), changed(), renderEditor()) }, "+ 动作"),
+      );
+    }
+    return actionEditor(step, path);
+  }
+
+  function actionEditor(action, path) {
+    if (!action || typeof action !== "object") return h("span", { class: "mono" }, formatValue(action));
+    if (typeof action.use === "string") {
+      return kvEditor(action, path, ["repeat"], changed, (key) => key !== "use");
+    }
+    return h(
+      "div",
+      {},
+      select(ACTIONS.includes(action.action) ? ACTIONS : [action.action, ...ACTIONS], action.action, (v) => {
+        // Each action has its own fields: keep only those every step may have.
+        for (const key of Object.keys(action)) if (key !== "repeat") delete action[key];
+        action.action = v;
+        changed();
+        renderEditor();
+      }, { class: "action", "data-path": pathKey([...path, "action"]) }),
+      kvEditor(action, path, ["repeat"], changed, (key) => key !== "action"),
+    );
+  }
+
+  // Editable rows of an object's keys. ``shown`` filters keys edited elsewhere.
+  function kvEditor(obj, path, keys, onChange, shown = () => true) {
+    const box = h("div", { class: "kv" });
+    for (const key of Object.keys(obj).filter(shown)) {
+      const value = obj[key];
+      const text = formatValue(value);
+      // An input drops line breaks, so a multi-line string gets a textarea.
+      const tall = (value !== null && typeof value === "object") || text.includes("\n");
+      const input = h(tall ? "textarea" : "input", {
+        class: tall ? "mono" : "",
+        rows: tall ? Math.min(8, Math.max(text.split("\n").length, Math.ceil(text.length / 30)) + 1) : undefined,
+        value: text,
+        "data-path": pathKey([...path, key]),
+        oninput: (e) => {
+          obj[key] = parseValue(e.target.value);
+          onChange();
+        },
+      });
+      box.append(
+        h(
+          "div",
+          { class: "kv-row", "data-path": pathKey([...path, key]) },
+          h("span", { class: "k" }, key),
+          input,
+          h("button", { class: "icon x", title: "删除", onclick: () => (delete obj[key], onChange(), renderEditor()) }, "×"),
+        ),
+      );
+    }
+    const missing = keys.filter((k) => !(k in obj));
+    const other = h("input", { class: "small", placeholder: "+", title: "添加字段" });
+    const add = (key) => {
+      if (!key || key in obj) return;
+      obj[key] = "";
+      onChange();
+      renderEditor();
+      const field = editor.querySelector(`[data-path="${CSS.escape(pathKey([...path, key]))}"] input, [data-path="${CSS.escape(pathKey([...path, key]))}"] textarea`);
+      field && field.focus();
+    };
+    box.append(
+      h(
+        "div",
+        { class: "kv-add" },
+        missing.length ? select([["", "+"], ...missing], "", (v) => add(v), { class: "small" }) : null,
+        h("form", { onsubmit: (e) => (e.preventDefault(), add(other.value.trim())) }, other),
+      ),
+    );
+    return box;
+  }
+
+  // A snippet's kind is in the drag's type, which is readable while dragging, so each area
+  // takes only its own kind.
+  function dropKind(e, kind) {
+    return e.dataTransfer.types.includes(`text/x-snippet-${kind}`);
+  }
+
+  function snippetDrop(e, kind) {
+    e.preventDefault();
+    const name = e.dataTransfer.getData(`text/x-snippet-${kind}`);
+    return name && name.startsWith(`${kind}/`) ? name : null;
+  }
+
+  function markProblems(root) {
+    const known = new Map();
+    for (const el of root.querySelectorAll("[data-path]")) {
+      if (!known.has(el.dataset.path)) known.set(el.dataset.path, el);
+    }
+    const keys = new Set(known.keys());
+    for (const p of current.problems.filter((q) => q.file === `rules/${current.name}.yaml`)) {
+      const key = closestPath(p.path, keys);
+      if (key === null) continue;
+      const el = known.get(key);
+      const target = el.matches("input, select, textarea") ? el : el.querySelector(":scope > input, :scope > select, :scope > textarea") || el;
+      target.classList.add("bad");
+      target.title = p.message;
+    }
+  }
+
+  await loadList();
+  renderEditor();
+}
+
+// ``file``: the file being edited; problems in other files (a profile the change would
+// break) name their file.
+function problemsList(problems, onLine, file) {
+  if (!problems || !problems.length) return null;
+  return h(
+    "ul",
+    { class: "problems" },
+    problems.map((p) =>
+      h(
+        "li",
+        { onclick: onLine && p.line && p.file === file ? () => onLine(p.line) : null, class: onLine && p.line && p.file === file ? "clickable" : "" },
+        file && p.file !== file ? h("span", { class: "mono" }, p.file) : null,
+        p.line ? h("span", { class: "mono" }, `${p.line}`) : null,
+        p.path && p.path.length ? h("span", { class: "mono muted" }, pathKey(p.path)) : null,
+        p.message,
+      ),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------- 片段库 (snippets)
+
+const KIND_TITLE = { match: "匹配", action: "动作", combo: "组合" };
+
+async function snippetsPage(main, life) {
+  let lists = { match: [], action: [], combo: [] };
+  let open = null; // {kind, name, ...detail, edit}
+  const columns = h("div", { class: "columns" });
+  const detail = h("div", { class: "detail" });
+  main.append(h("header", { class: "bar" }, h("h1", {}, "片段库")), columns, detail);
+  life.dirty = () => Boolean(open && open.dirty);
+
+  async function load() {
+    const result = await api("GET", "/api/snippets");
+    if (life.ended) return;
+    if (!result.ok) return failed(result);
+    lists = result.data;
+    renderColumns();
+  }
+
+  function renderColumns() {
+    columns.replaceChildren(
+      ...["match", "action", "combo"].map((kind) =>
+        h(
+          "div",
+          { class: "column" },
+          h("h2", {}, KIND_TITLE[kind]),
+          h(
+            "ul",
+            { class: "nav-list" },
+            (lists[kind] || []).map((s) =>
+              h(
+                "li",
+                { class: open && open.kind === kind && open.name === s.name ? "active" : "", onclick: () => show(kind, s.name) },
+                h("span", { class: `chip ${kind}` }, s.name),
+                spacer(),
+                s.source === "user" ? h("span", { class: "dot user", title: s.replaces_builtin ? "自定义（覆盖内置）" : "自定义" }) : null,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  async function show(kind, name, { force = false } = {}) {
+    if (!force && open && open.dirty && !confirm("有未保存的修改，确定放弃？")) return;
+    const result = await api("GET", `/api/snippets/${kind}/${enc(name)}`);
+    if (life.ended) return;
+    if (!result.ok) return failed(result);
+    open = { ...result.data, dirty: false, saving: false };
+    renderColumns();
+    renderDetail();
+  }
+
+  function renderDetail() {
+    if (!open) return detail.replaceChildren();
+    const user = open.source === "user";
+    const body = user
+      ? h("textarea", {
+          class: "yaml",
+          spellcheck: "false",
+          rows: Math.max(6, open.text.split("\n").length + 1),
+          value: open.text,
+          oninput: (e) => {
+            open.text = e.target.value;
+            open.dirty = true;
+            saveButton.disabled = open.saving;
+          },
+        })
+      : codeBlock(open.text, "yaml");
+    const saveButton = h("button", { class: "primary", disabled: !open.dirty || open.saving, onclick: save }, "保存");
+    detail.replaceChildren(
+      h(
+        "div",
+        { class: "panel" },
+        h("header", { class: "bar" }, h("h2", {}, `${open.kind}/${open.name}`), spacer(), h("button", { onclick: duplicate }, "复制为新片段"), user ? h("button", { class: "danger", onclick: remove }, "删除") : null, user ? saveButton : null),
+        problemsList(open.problems),
+        body,
+      ),
+    );
+  }
+
+  async function save() {
+    const saving = open;
+    if (saving.saving) return;
+    saving.saving = true;
+    renderDetail();
+    const sent = saving.text;
+    const result = await api("PUT", `/api/snippets/${saving.kind}/${enc(saving.name)}`, { text: sent, version: saving.version });
+    saving.saving = false;
+    if (life.ended || open !== saving) return;
+    renderDetail();
+    if (result.status === 422) {
+      open.problems = result.data.problems;
+      return renderDetail();
+    }
+    if (result.status === 409) return conflict(() => show(saving.kind, saving.name, { force: true }));
+    if (!result.ok) return failed(result);
+    notice("已保存", "ok");
+    if (open.text !== sent) {
+      // Text typed while the save was on its way stays unsaved.
+      open.version = result.data.version;
+      renderDetail();
+    } else {
+      await show(saving.kind, saving.name, { force: true });
+    }
+    load();
+  }
+
+  async function duplicate() {
+    const source = open;
+    const name = (prompt("新片段名称", `${source.name}-copy`) || "").trim();
+    if (!name) return;
+    const result = await api("PUT", `/api/snippets/${source.kind}/${enc(name)}`, { text: source.text, version: null });
+    if (life.ended) return;
+    if (!result.ok) return failed(result);
+    await load();
+    // The copy holds any edits; the original stays as saved.
+    await show(source.kind, name, { force: true });
+  }
+
+  async function remove() {
+    if (!confirm(`删除片段 ${open.kind}/${open.name}？`)) return;
+    const result = await api("DELETE", `/api/snippets/${open.kind}/${enc(open.name)}`, { version: open.version });
+    if (life.ended) return;
+    if (result.status === 422) {
+      open.problems = result.data.problems;
+      return renderDetail();
+    }
+    if (result.status === 409 && /changed|removed/.test(result.data.error || "")) {
+      return conflict(() => show(open.kind, open.name, { force: true }));
+    }
+    if (!result.ok) return failed(result);
+    const { kind, name } = open;
+    open = null;
+    await load();
+    // A built-in of the same name shows again.
+    if ((lists[kind] || []).some((s) => s.name === name)) await show(kind, name, { force: true });
+    else renderDetail();
+  }
+
+  await load();
+}
+
+// ---------------------------------------------------------------- 脚本 (scripts)
+
+async function scriptsPage(main, life) {
+  const aside = h("aside", { class: "side" });
+  const view = h("section", { class: "editor" });
+  main.append(h("div", { class: "split" }, aside, view));
+  const result = await api("GET", "/api/scripts");
+  if (life.ended) return;
+  if (!result.ok) return failed(result);
+  let active = null;
+  let asked = null;
+  const groups = new Map();
+  for (const { id } of result.data) {
+    const group = id.split("/").slice(0, -1).join("/");
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(id);
+  }
+
+  function renderList() {
+    aside.replaceChildren(
+      h("h1", {}, "脚本"),
+      [...groups].map(([group, ids]) =>
+        h("div", {}, h("h3", { class: "muted" }, group), h("ul", { class: "nav-list" }, ids.map((id) => h("li", { class: id === active ? "active" : "", onclick: () => show(id) }, id.split("/").pop())))),
+      ),
+    );
+  }
+
+  async function show(id) {
+    asked = id;
+    const script = await api("GET", `/api/scripts/${id.split("/").map(enc).join("/")}`);
+    if (life.ended || asked !== id) return;
+    if (!script.ok) return failed(script);
+    active = id;
+    renderList();
+    const lines = script.data.text.split("\n").length;
+    view.replaceChildren(
+      h("header", { class: "bar" }, h("h2", { class: "mono" }, id), spacer(), copyButton(() => script.data.text)),
+      h("div", { class: "code-box" }, h("pre", { class: "gutter mono" }, Array.from({ length: lines }, (_, i) => `${i + 1}\n`).join("")), codeBlock(script.data.text, id.endsWith(".py") ? "python" : "yaml")),
+    );
+  }
+
+  renderList();
+  if (result.data.length) show(result.data[0].id);
+}
+
+// ---------------------------------------------------------------- 请求 (requests)
+
+const MAX_ROWS = 500;
+
+async function requestsPage(main, life) {
+  const filter = { profile: "", rule: "", status: "" };
+  let rows = []; // newest first
+  let paused = false;
+  let held = []; // arrived while paused, oldest first
+  let loading = null; // entries that arrive while the table reloads
+  const expanded = new Set();
+
+  const body = h("tbody");
+  const pauseButton = h("button", { class: "icon", onclick: () => setPaused(!paused) });
+  const profileSelect = h("select", { onchange: (e) => ((filter.profile = e.target.value), reload()) });
+  const ruleInput = h("input", { class: "small", placeholder: "规则", onchange: (e) => ((filter.rule = e.target.value.trim()), reload()) });
+  const statusInput = h("input", { class: "small", placeholder: "状态", onchange: (e) => ((filter.status = e.target.value.trim()), reload()) });
+
+  // The counter panel: its picker and buttons stay put; only the table is redrawn.
+  let counterProfile = "";
+  let runningNames = [];
+  const counterPicker = h("select", {
+    onchange: (e) => {
+      counterProfile = e.target.value;
+      counterTable.replaceChildren();
+      refreshCounters();
+    },
+  });
+  const resetAll = h("button", { disabled: true, onclick: () => reset({}) }, "全部重置");
+  const counterTable = h("div");
+  const counters = h("aside", { class: "counters" }, h("header", { class: "bar" }, h("h2", {}, "计数"), counterPicker, spacer(), resetAll), counterTable);
+
+  main.append(
+    h("header", { class: "bar" }, h("h1", {}, "请求"), profileSelect, ruleInput, statusInput, spacer(), pauseButton),
+    h(
+      "div",
+      { class: "split wide" },
+      h(
+        "div",
+        { class: "table-box" },
+        h("table", { class: "requests" }, h("thead", {}, h("tr", {}, ["时间", "配置", "方法", "URL", "规则", "动作", "状态", "耗时"].map((t) => h("th", {}, t)))), body),
+      ),
+      counters,
+    ),
+  );
+
+  function setPaused(value) {
+    paused = value;
+    if (!paused && held.length) {
+      add(held);
+      held = [];
+    }
+    pauseButton.textContent = paused ? `▶${held.length ? ` ${held.length}` : ""}` : "⏸";
+    pauseButton.title = paused ? "继续" : "暂停";
+  }
+
+  // ``entries`` oldest first; an entry already shown (by id) is skipped.
+  function add(entries) {
+    const shown = new Set(rows.map((e) => e.id));
+    const fresh = entries.filter((e) => !e.id || !shown.has(e.id));
+    rows = [...fresh.reverse(), ...rows].slice(0, MAX_ROWS);
+    scheduleRender();
+  }
+
+  let reloads = 0;
+  async function reload() {
+    held = [];
+    setPaused(paused);
+    const query = new URLSearchParams({ limit: "200" });
+    for (const [k, v] of Object.entries(filter)) if (v) query.set(k, v);
+    const asked = query.toString();
+    const mine = ++reloads;
+    const arrived = (loading = []);
+    const result = await api("GET", `/api/requests?${asked}`);
+    if (life.ended || mine !== reloads) return;
+    loading = null;
+    if (!result.ok) return failed(result);
+    rows = result.data.slice().reverse();
+    add(arrived);
+    render();
+  }
+
+  let renderTimer = null;
+  function scheduleRender() {
+    if (renderTimer !== null) return;
+    renderTimer = setTimeout(() => {
+      renderTimer = null;
+      if (!life.ended) render();
+    }, 50);
+  }
+  life.add(() => clearTimeout(renderTimer));
+
+  function render() {
+    body.replaceChildren(...rows.flatMap((entry, i) => rowOf(entry, i)));
+  }
+
+  function statusCell(entry) {
+    const result = resultOf(entry);
+    const kind = Number.isInteger(result) ? (result >= 500 ? "bad" : result >= 400 ? "warn" : "ok") : "bad";
+    return h("td", { class: `status ${kind}` }, result ?? "");
+  }
+
+  function rowOf(entry, i) {
+    const key = entry.id || `${entry.ts}-${i}`;
+    const tr = h(
+      "tr",
+      { class: expanded.has(key) ? "open" : "", onclick: () => (expanded.has(key) ? expanded.delete(key) : expanded.add(key), render()) },
+      h("td", { class: "mono" }, shortTime(entry.ts)),
+      h("td", {}, entry.profile || ""),
+      h("td", { class: "mono" }, entry.method || ""),
+      h("td", { class: "url mono", title: entry.url || "" }, entry.url || ""),
+      h("td", {}, entry.rule || ""),
+      h("td", {}, (entry.actions || []).join(", ")),
+      statusCell(entry),
+      h("td", { class: "num" }, entry.duration_ms !== undefined ? `${entry.duration_ms} ms` : ""),
+    );
+    if (!expanded.has(key)) return [tr];
+    const headers = (list) => (Array.isArray(list) ? list : []).map(([k, v]) => `${k}: ${v}`).join("\n");
+    const section = (title, head, payload) =>
+      h("div", { class: "msg" }, h("h3", {}, title), head ? h("pre", { class: "code" }, head) : null, payload ? h("pre", { class: "code body" }, payload) : null);
+    return [
+      tr,
+      h(
+        "tr",
+        { class: "details" },
+        h(
+          "td",
+          { colspan: 8 },
+          h(
+            "div",
+            { class: "msgs" },
+            section("请求", headers(entry.req_headers), entry.req_body),
+            section(entry.upstream_called ? `响应（上游 ${entry.upstream_status ?? ""}）` : "响应", headers(entry.resp_headers), entry.resp_body || entry.error),
+            Array.isArray(entry.hits) && entry.hits.length
+              ? section("规则", entry.hits.map((hit) => `${hit.rule}  ${hit.scope}  #${hit.count}  ${hit.outcome}${hit.step != null ? `  step ${hit.step}` : ""}`).join("\n"), null)
+              : null,
+          ),
+        ),
+      ),
+    ];
+  }
+
+  let namesAsked = 0;
+  async function loadNames() {
+    const mine = ++namesAsked;
+    const result = await api("GET", "/api/profiles");
+    if (life.ended || mine !== namesAsked || !result.ok) return;
+    const names = result.data.map((p) => p.name);
+    const running = result.data.filter((p) => p.status.state === "running").map((p) => p.name);
+    fillSelect(profileSelect, [["", "全部配置"], ...names], filter.profile);
+    if (!running.includes(counterProfile)) {
+      counterProfile = running[0] || "";
+      counterTable.replaceChildren();
+    }
+    if (running.join("\n") !== runningNames.join("\n") || counterPicker.value !== counterProfile) {
+      runningNames = running;
+      fillSelect(counterPicker, [["", "—"], ...running], counterProfile);
+    }
+    refreshCounters();
+  }
+
+  let countersAsked = 0;
+  async function refreshCounters() {
+    const mine = ++countersAsked;
+    const asked = counterProfile;
+    if (!asked) {
+      resetAll.disabled = true;
+      counterTable.replaceChildren();
+      return;
+    }
+    const result = await api("GET", `/api/profiles/${enc(asked)}/state`);
+    if (life.ended || mine !== countersAsked || asked !== counterProfile) return;
+    const list = result.ok && Array.isArray(result.data.counters) ? result.data.counters : [];
+    resetAll.disabled = !list.length;
+    counterTable.replaceChildren(
+      result.ok
+        ? h(
+            "table",
+            { class: "counters-table" },
+            h("thead", {}, h("tr", {}, ["规则", "scope", "次数", "下一次", ""].map((t) => h("th", {}, t)))),
+            h(
+              "tbody",
+              {},
+              list.map((c) =>
+                h(
+                  "tr",
+                  {},
+                  h("td", {}, c.rule),
+                  h("td", { class: "mono", title: c.scope }, c.scope),
+                  h("td", { class: "num" }, c.count),
+                  h("td", {}, nextText(c.next)),
+                  h("td", {}, h("button", { class: "icon", title: "重置", onclick: () => reset({ rule: c.rule, scope: c.scope }) }, "↺")),
+                ),
+              ),
+            ),
+          )
+        : h("div", { class: "bad-text" }, (result.data && result.data.error) || ""),
+    );
+  }
+
+  function nextText(next) {
+    if (!next) return "";
+    if (next.outcome === "triggered") return next.actions.join(" + ") || "—";
+    return next.outcome;
+  }
+
+  async function reset(which) {
+    const result = await api("POST", `/api/profiles/${enc(counterProfile)}/reset`, which);
+    if (life.ended) return;
+    if (!result.ok) return failed(result);
+    refreshCounters();
+  }
+
+  life.source("/api/events", {
+    request: (data) => {
+      let entry;
+      try {
+        entry = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (!entry || typeof entry !== "object" || !entryMatches(entry, filter)) return;
+      if (loading) loading.push(entry);
+      else if (paused) {
+        held = [...held, entry].slice(-MAX_ROWS);
+        setPaused(true);
+      } else add([entry]);
+    },
+    status: () => loadNames(),
+  });
+  life.every(2000, refreshCounters);
+  setPaused(false);
+  await loadNames();
+  await reload();
+}
+
+function fillSelect(el, options, value) {
+  el.replaceChildren(...options.map((o) => (Array.isArray(o) ? h("option", { value: o[0] }, o[1]) : h("option", { value: o }, o))));
+  el.value = value;
+}
+
+// The page to go to when a page needs a profile and there is none.
+function noProfiles(main) {
+  main.append(h("div", { class: "empty" }, h("button", { class: "primary big", onclick: () => (location.hash = "#/profiles") }, "新建配置")));
+}
+
+// ---------------------------------------------------------------- 验收 (verify)
+
+async function verifyPage(main, life) {
+  const profiles = await api("GET", "/api/profiles");
+  if (life.ended) return;
+  const names = profiles.ok ? profiles.data.map((p) => p.name) : [];
+  main.append(h("header", { class: "bar" }, h("h1", {}, "验收")));
+  if (!names.length) return noProfiles(main);
+  const field = (name, label, props = {}) => h("label", { class: "field" }, h("span", {}, label), h("input", { name, ...props }));
+  const result = h("div");
+  const form = h(
+    "form",
+    { class: "panel verify", onsubmit: run },
+    h("label", { class: "field" }, h("span", {}, "配置"), select(names, names[0], () => {}, { name: "profile" })),
+    field("count", "次数", { type: "number", min: 0 }),
+    field("statuses", "状态序列", { placeholder: "503,503,200" }),
+    field("min_interval", "最小间隔（秒）", { type: "number", min: 0, step: "any" }),
+    field("since", "起点", { placeholder: "2026-12-12T03:00Z" }),
+    field("rule", "规则"),
+    field("scope", "scope", { placeholder: "global" }),
+    field("method", "方法"),
+    field("path", "路径", { placeholder: "/orders" }),
+    h("div", { class: "bar" }, spacer(), h("button", { class: "primary", type: "submit" }, "验收")),
+  );
+  main.append(form, result);
+
+  async function run(event) {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    const body = { profile: values.profile };
+    if (values.count !== "") body.count = Number(values.count);
+    if (values.statuses.trim()) body.statuses = statusList(values.statuses);
+    if (values.min_interval !== "") body.min_interval = Number(values.min_interval);
+    for (const key of ["since", "rule", "scope", "method", "path"]) if (values[key].trim()) body[key] = values[key].trim();
+    const response = await api("POST", "/api/verify", body);
+    if (life.ended) return;
+    if (!response.ok) return failed(response);
+    const r = response.data;
+    result.replaceChildren(
+      h(
+        "div",
+        { class: `panel verdict ${r.matched ? "ok" : "bad"}` },
+        h("div", { class: "big" }, r.matched ? "✓ 通过" : r.complete ? "✗ 未通过" : "✗ 日志不完整"),
+        r.failures.length ? h("div", {}, `不符：${r.failures.join("、")}`) : null,
+        r.incomplete_reasons.length ? h("div", { class: "warn-text" }, r.incomplete_reasons.join("、")) : null,
+        h(
+          "dl",
+          {},
+          h("dt", {}, "次数"),
+          h("dd", { class: "mono" }, r.actual.count),
+          h("dt", {}, "状态"),
+          h("dd", { class: "mono" }, r.actual.statuses.join(", ")),
+          h("dt", {}, "间隔"),
+          h("dd", { class: "mono" }, r.actual.intervals_seconds.join(", ")),
+        ),
+        h("div", { class: "command" }, h("code", {}, r.command), copyButton(() => r.command)),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- 日志 (logs)
+
+const LIVE = ["requests.log", "mitmdump.log", "mitmdump.out"];
+const MAX_LINES = 2000;
+
+async function logsPage(main, life) {
+  const profiles = await api("GET", "/api/profiles");
+  if (life.ended) return;
+  const names = profiles.ok ? profiles.data.map((p) => p.name) : [];
+  if (!names.length) {
+    main.append(h("header", { class: "bar" }, h("h1", {}, "日志")));
+    return noProfiles(main);
+  }
+  let profile = names[0];
+  let file = "requests.log";
+  let following = true;
+  let follower = null;
+  let lines = [];
+  let found = null; // search results, shown in place of the tail
+  let generation = 0;
+
+  const view = h("pre", { class: "log mono" });
+  const tabs = h("div", { class: "segmented" });
+  const followButton = h("button", { class: "icon", onclick: () => setFollow(!following) });
+  const search = h("input", { type: "search", placeholder: "搜索", class: "small", onchange: (e) => find(e.target.value) });
+  const history = h("div", { class: "history" });
+  main.append(
+    h("header", { class: "bar" }, h("h1", {}, "日志"), select(names, profile, (v) => ((profile = v), open())), tabs, spacer(), search, followButton),
+    view,
+    history,
+  );
+
+  function setFollow(on) {
+    following = on;
+    followButton.textContent = on ? "⏸" : "▶";
+    followButton.title = on ? "暂停" : "跟随";
+    if (on) draw();
+  }
+
+  async function open() {
+    const mine = ++generation;
+    if (follower) follower.close();
+    follower = null;
+    found = null;
+    search.value = "";
+    lines = [];
+    view.replaceChildren();
+    const listed = await api("GET", `/api/logs/${enc(profile)}`);
+    if (life.ended || mine !== generation) return;
+    const files = listed.ok ? listed.data : [];
+    tabs.replaceChildren(
+      ...LIVE.filter((f) => files.some((x) => x.name === f)).map((f) => h("button", { class: f === file ? "on" : "", onclick: () => ((file = f), open()) }, f)),
+    );
+    history.replaceChildren(
+      h("h2", {}, "文件"),
+      h(
+        "table",
+        {},
+        h(
+          "tbody",
+          {},
+          files.map((f) =>
+            h("tr", {}, h("td", { class: "mono" }, f.name), h("td", { class: "num" }, bytes(f.size)), h("td", { class: "muted" }, new Date(f.modified * 1000).toLocaleString()), h("td", {}, h("a", { href: `/api/logs/${enc(profile)}/${enc(f.name)}?download=1` }, "下载"))),
+          ),
+        ),
+      ),
+    );
+    if (!files.some((x) => x.name === file)) return;
+    // Follow first, then read the tail: lines written in between come twice, not never.
+    let streamed = [];
+    const source = life.source(`/api/logs/${enc(profile)}/${enc(file)}/follow`, {
+      line: (data) => {
+        if (mine !== generation) return;
+        if (streamed) streamed.push(data);
+        else push([data]);
+      },
+    });
+    follower = source;
+    const result = await api("GET", `/api/logs/${enc(profile)}/${enc(file)}`);
+    if (life.ended || mine !== generation) return;
+    if (!result.ok) return failed(result);
+    lines = result.data.lines.slice(-MAX_LINES);
+    const early = streamed;
+    streamed = null;
+    push(early.slice(overlap(lines, early)));
+    draw();
+  }
+
+  function push(more) {
+    if (!more.length) return;
+    lines.push(...more);
+    if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
+    if (following && !found) draw();
+  }
+
+  function draw() {
+    view.textContent = (found || lines).join("\n");
+    if (following && !found) view.scrollTop = view.scrollHeight;
+  }
+
+  let finds = 0;
+  async function find(text) {
+    const q = text.trim();
+    const asked = ++finds;
+    if (!q) {
+      found = null;
+      return draw();
+    }
+    const mine = generation;
+    const result = await api("GET", `/api/logs/${enc(profile)}/${enc(file)}?q=${enc(q)}`);
+    if (life.ended || mine !== generation || asked !== finds) return;
+    if (!result.ok) return failed(result);
+    found = result.data.lines.length ? result.data.lines : ["—"];
+    draw();
+  }
+
+  setFollow(true);
+  await open();
+}
+
+// ---------------------------------------------------------------- navigation
+
+const PAGES = {
+  profiles: ["配置", profilesPage],
+  rules: ["规则", rulesPage],
+  snippets: ["片段库", snippetsPage],
+  scripts: ["脚本", scriptsPage],
+  requests: ["请求", requestsPage],
+  verify: ["验收", verifyPage],
+  logs: ["日志", logsPage],
+};
+
+let life = null;
+let shownHash = "";
+
+function route() {
+  const name = location.hash.replace(/^#\/?/, "") || "profiles";
+  if (life && life.dirty() && !confirm("有未保存的修改，确定离开？")) {
+    history.replaceState(null, "", shownHash || "#/profiles");
+    return;
+  }
+  const page = PAGES[name] ? name : "profiles";
+  shownHash = `#/${page}`;
+  life && life.end();
+  life = new Life();
+  for (const link of document.querySelectorAll("nav a")) link.classList.toggle("active", link.dataset.page === page);
+  // Each page draws into its own element, so a page still loading when it is left draws
+  // into an element no longer on screen.
+  const root = h("div", { class: `page page-${page}` });
+  document.getElementById("main").replaceChildren(root);
+  const current = life;
+  PAGES[page][1](root, life).catch((error) => current.ended || notice(String(error)));
+}
+
+function start() {
+  const nav = document.getElementById("nav");
+  nav.replaceChildren(...Object.entries(PAGES).map(([key, [label]]) => h("a", { href: `#/${key}`, "data-page": key }, label)));
+  window.addEventListener("hashchange", route);
+  window.addEventListener("beforeunload", (e) => {
+    if (life && life.dirty()) e.preventDefault();
+  });
+  route();
+}
+
+start();

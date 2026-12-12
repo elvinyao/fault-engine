@@ -95,6 +95,12 @@ def decision_summary(decision: Decision) -> dict[str, Any]:
         "actions": actions,
         "dropped": [f"{m.rule}:{m.action.action}:{reason}" for m, reason in effects.dropped],
         "hits": [hit_for_log(h) for h in decision.hits],
+        # Rules whose terminal action lost to an earlier rule's (spec §3.3): the UI marks them.
+        "shadowed": [
+            {"rule": h.rule, "ruleset": h.ruleset}
+            for h in decision.hits
+            if h.rule in effects.shadowed and h.terminal is not None
+        ],
     }
 
 
