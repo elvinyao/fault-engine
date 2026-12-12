@@ -47,9 +47,9 @@ python-version = "3.12"
 include = ["src", "tests", "examples"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/fault_engine"]
+packages = ["src/fault_engine", "src/devtest"]
 
 [tool.coverage.run]
-source = ["fault_engine"]
+source = ["fault_engine", "devtest"]
 branch = true
 patch = ["subprocess"]
