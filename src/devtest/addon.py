@@ -28,10 +28,10 @@ from devtest import effects, mitm_compat, reqlog
 from devtest.bodymatch import BODY_MATCH_LIMIT
 from devtest.control import ControlError, ControlServer, Handlers
 from devtest.engine import Decision, Engine
+from devtest.launch import mitmproxy_modes
 from devtest.loader import DataDir
 from devtest.model import (
     Disconnect,
-    ForwardMode,
     LogOptions,
     Profile,
     Redirect,
@@ -72,16 +72,6 @@ class ReloadStatus:
     error: str | None = None
     error_at: float | None = None
     restart_required: bool = False
-
-
-def mitmproxy_modes(profile: Profile) -> list[str]:
-    """The ``--mode`` values that run this profile."""
-    return [
-        f"regular@{mode.port}"
-        if isinstance(mode, ForwardMode)
-        else f"reverse:{mode.reverse}@{mode.port}"
-        for mode in profile.modes
-    ]
 
 
 class DevtestAddon:

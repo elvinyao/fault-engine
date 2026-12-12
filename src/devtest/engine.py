@@ -257,6 +257,11 @@ def scope_of(rule: CompiledRule, request: Request) -> str:
     else:
         values = request.headers.get(kind.removeprefix("header:").lower(), ())
         prefix, value = "header:", values[0] if values else ""
+    return scope_key(prefix, value)
+
+
+def scope_key(prefix: str, value: str) -> str:
+    """The counter key for a scope value; ``prefix`` is ``ip:`` or ``header:``."""
     if not value:
         return "global"
     if len(value) > MAX_SCOPE_LENGTH or not (value.isascii() and value.isprintable()):

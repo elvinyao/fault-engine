@@ -22,7 +22,8 @@ from mitmproxy import exceptions
 from mitmproxy.test import taddons, tflow, tutils
 
 from devtest import effects, mitm_compat
-from devtest.addon import DevtestAddon, mitmproxy_modes
+from devtest.addon import DevtestAddon
+from devtest.launch import mitmproxy_modes
 from devtest.model import Malform, PatchJson, Redirect, Respond, Truncate
 
 PROFILE = "name: p\nmodes:\n  - reverse: http://api.test\n    port: 18001\nrulesets: [main]\n"

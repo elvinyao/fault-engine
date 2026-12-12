@@ -12,6 +12,7 @@ import os
 import shutil
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import time
@@ -822,3 +823,81 @@ async def test_request_log_and_control_socket(tmp_path, upstream):
         assert (await proxy.call("GET", "/state"))[1]["reload"]["error"]
         process_log = (proxy.logs / "mitmdump.log").read_text()
         assert "plan_loaded" in process_log and "plan_rejected" in process_log
+
+
+# ---------------------------------------------------------------- devtest command / verify
+
+
+def devtest(*args: str | Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "devtest", *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+async def test_command_line_runs_and_verify_reads_its_log(tmp_path: Path, upstream: Upstream):
+    """The printed command starts a working proxy; verify accepts the log it writes."""
+    data = tmp_path / "data"
+    (data / "rules").mkdir(parents=True)
+    (data / "profiles").mkdir()
+    port = pool_port()
+    (data / "profiles" / "p.yaml").write_text(
+        f"name: p\nmodes:\n  - reverse: {upstream.url}\n    port: {port}\nrulesets: [main]\n"
+    )
+    (data / "rules" / "main.yaml").write_text(
+        "version: 2\nrules:\n  - id: retry\n    match: {path: /ok}\n    scope: header:X-Run\n"
+        "    sequence: [{action: respond, status: 503, repeat: 2}]\n"
+    )
+    printed = devtest("command", "--data", data, "p", "--json")
+    assert printed.returncode == 0, printed.stderr
+    argv = json.loads(printed.stdout)
+    assert argv[0] == "mitmdump" and "listen_host=127.0.0.1" in argv
+    out = tmp_path / "mitmdump.out"
+    with out.open("wb") as stream:
+        process = await asyncio.create_subprocess_exec(
+            *mitmdump_command(*argv[1:]),
+            stdout=stream,
+            stderr=stream,
+        )
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            assert process.returncode is None, out.read_text()
+            try:
+                socket.create_connection(("127.0.0.1", port), 0.2).close()
+                break
+            except OSError:
+                assert time.monotonic() < deadline, out.read_text()
+                await asyncio.sleep(0.1)
+        statuses = []
+        async with aiohttp.ClientSession() as session:
+            for _ in range(3):
+                async with session.get(
+                    f"http://127.0.0.1:{port}/ok", headers={"X-Run": "run-7"}
+                ) as response:
+                    statuses.append(response.status)
+                    await response.read()
+                await asyncio.sleep(0.05)
+        assert statuses == [503, 503, 200]
+        log = data / "logs" / "p" / "requests.log"
+        deadline = time.monotonic() + 10
+        while not log.exists() or len(log.read_text().splitlines()) < 3:
+            assert time.monotonic() < deadline
+            await asyncio.sleep(0.05)
+        args = ["verify", "--data", data, "--profile", "p", "--rule", "retry"]
+        ok = devtest(*args, "--scope", "header:run-7", "--statuses", "503,503,200")
+        assert ok.returncode == 0, ok.stdout + ok.stderr
+        # Log times have millisecond precision.
+        assert json.loads(ok.stdout)["actual"]["intervals_seconds"][0] >= 0.049
+        miss = devtest(*args, "--statuses", "503,200,200", "--min-interval", "10")
+        assert miss.returncode == 1
+        assert json.loads(miss.stdout)["failures"] == ["statuses", "min_interval"]
+        assert (data / "mitmproxy").is_dir()  # the CA lives in the data folder
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            await process.wait()
+    # -q: requests are not printed; they are in the request log only.
+    assert "/ok" not in out.read_text()
