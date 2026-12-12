@@ -1457,6 +1457,8 @@ async function scriptsPage(main, life) {
 
 const MAX_ROWS = 500;
 const REFINED = "规则已在高级编辑器中修改";
+// A request log entry lists its terminal action first (reqlog.py); spec §6.
+const TERMINAL_ACTIONS = ["respond", "redirect", "timeout", "disconnect"];
 
 async function requestsPage(main, life) {
   const profile = life.profile;
@@ -1625,8 +1627,10 @@ async function requestsPage(main, life) {
         const rule = { ...(i >= 0 ? data.rules[i] : {}), id, match: { methods: [values.method], path_regex: escapePath(values.path) },
           sequence: [{ action: "respond", status: values.status, repeat: values.times }], after_sequence: "passthrough" };
         const updated = data.rules.slice();
+        // A new scene rule goes first: the first matching terminal rule wins (spec §3.3), so
+        // the request just described is answered by it, as the newest stub is in WireMock.
         if (i >= 0) updated[i] = rule;
-        else updated.push(rule);
+        else updated.unshift(rule);
         const saved = await api("PUT", `/api/rulesets/${enc(values.set)}`, { data: { ...data, rules: updated }, version });
         if (life.ended) return;
         if (!saved.ok) return failed(saved);
@@ -1712,6 +1716,12 @@ async function requestsPage(main, life) {
     if (!run) return;
     const actual = verdict?.actual.statuses ?? rows.filter(inRun).reverse().map(resultOf).filter((value) => value != null);
     const expected = [...Array(run.times).fill(run.status), run.recovered];
+    // A request of this round answered by another rule makes the forecast wrong: one ahead
+    // of the scene's rule (an earlier ruleset, or moved up in the advanced editor) shadows
+    // it, or one after it answers once the scene passes requests through (spec §3.3).
+    const other = rows.find((entry) => inRun(entry) && (
+      (Array.isArray(entry.shadowed) && entry.shadowed.some((s) => s?.rule === run.rule && s?.ruleset === run.set)) ||
+      (entry.rule && entry.rule !== run.rule && TERMINAL_ACTIONS.includes(entry.actions?.[0]))));
     const next = ruleNote || (!run.since ? "启动代理后，点击「开始重测」。" : !counterProfile ? "代理未运行" :
       counter && counter.count >= run.times ? `下一次请求将放行（预期 ${run.recovered}）` : `下一次请求将返回 ${run.status}`);
     const title = verdict ? (verdict.matched ? (demo ? "演示通过" : "本轮通过") : verdict.complete ? "本轮未通过" : "日志不完整") : "本轮进度";
@@ -1746,7 +1756,10 @@ async function requestsPage(main, life) {
         return h("li", { class: seen == null ? "muted" : seen === status ? "run-pass" : "bad-text" },
           h("span", {}, `第 ${i + 1} 次`), h("strong", {}, status), h("span", {}, state));
       })),
-      verdict?.matched ? null : h("p", { class: "next-request" }, next),
+      verdict?.matched ? null : other
+        ? h("p", { class: "next-request bad-text" }, `本轮请求被规则 ${other.rule || "?"} 处理 `,
+          h("a", { href: `#/rules?set=${enc(run.set)}` }, "调整规则"))
+        : h("p", { class: "next-request" }, next),
       h("div", { class: "bar run-actions" },
         run.since ? h("span", { class: "muted" }, `本轮开始 ${new Date(run.since).toLocaleTimeString()}`) :
           h("a", { href: "#/profiles" }, "打开连接设置"),

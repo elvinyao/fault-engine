@@ -356,6 +356,57 @@ async def test_browser_demo_refuses_a_repurposed_profile(ui):
     await ui.call("POST", "/api/demo/send", status=409)
 
 
+async def test_request_log_names_the_rule_that_answered_a_retry_scene(ui):
+    """The request page writes a scene's rule first, and warns from ``rule``, ``actions`` and
+    ``shadowed`` when another rule answered a request of the round (spec §3.3)."""
+    await ui.call("POST", "/api/demo/start")
+    ruleset = "/api/rulesets/devtest-demo"
+    earlier = {
+        "id": "earlier",
+        "match": {"path": "/demo/*"},
+        "sequence": [{"action": "respond", "status": 500}],
+        "after_sequence": "repeat_last",
+    }
+    scene = {
+        "id": "retry-1",
+        "match": {"methods": ["GET"], "path_regex": "/demo/orders"},
+        "sequence": [{"action": "respond", "status": 503, "repeat": 2}],
+        "after_sequence": "passthrough",
+    }
+    seen = 0
+
+    async def round_with(rules: list[dict[str, Any]]) -> list[tuple[int, str, list[str], list]]:
+        nonlocal seen
+        version = (await ui.call("GET", ruleset))["version"]
+        await ui.call("PUT", ruleset, {"data": {"version": 2, "rules": rules}, "version": version})
+        await ui.call("POST", "/api/profiles/devtest-demo/reset")
+        for _ in range(3):
+            await ui.call("POST", "/api/demo/send")
+        seen += 3
+        for _ in range(100):
+            log = await ui.call("GET", "/api/requests?profile=devtest-demo")
+            if len(log) >= seen:
+                break
+            await asyncio.sleep(0.05)
+        return [(e["status"], e["rule"], e["actions"], e["shadowed"]) for e in log[seen - 3 : seen]]
+
+    # Appended after an earlier rule for the same request, the scene's rule never answers: its
+    # failures are shadowed, and once it passes requests through there is nothing to shadow.
+    shadowed = [{"rule": "retry-1", "ruleset": "devtest-demo"}]
+    assert await round_with([earlier, scene]) == [
+        (500, "earlier", ["respond"], shadowed),
+        (500, "earlier", ["respond"], shadowed),
+        (500, "earlier", ["respond"], []),
+    ]
+    # First, it answers its failures; once it passes requests through, the later rule answers.
+    assert await round_with([scene, earlier]) == [
+        (503, "retry-1", ["respond"], [{"rule": "earlier", "ruleset": "devtest-demo"}]),
+        (503, "retry-1", ["respond"], [{"rule": "earlier", "ruleset": "devtest-demo"}]),
+        (500, "earlier", ["respond"], []),
+    ]
+    await ui.call("POST", "/api/profiles/devtest-demo/stop")
+
+
 async def test_start_requests_state_reload_verify_logs_and_stop(ui):
     events = await ui.client.get("/api/events?profile=a")
     assert events.headers["Content-Type"] == "text/event-stream"

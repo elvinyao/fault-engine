@@ -718,7 +718,8 @@ test("requests: create a retry scene and verify all matching statuses in this ro
     form.dispatchEvent(new Event("submit"));
     await settle();
     const rules = env.calls.findLast((c) => c.method === "PUT").body.data.rules;
-    assert.deepEqual(rules.at(-1), {
+    assert.deepEqual(rules.map((rule) => rule.id), ["retry-1", "r", "m"], "the newest scene rule comes first");
+    assert.deepEqual(rules[0], {
       id: "retry-1", match: { methods: ["POST"], path_regex: "/v1/x\\.2" },
       sequence: [{ action: "respond", status: 429, repeat: 1 }], after_sequence: "passthrough",
     });
@@ -819,6 +820,30 @@ test("requests: a scene follows sentence-sized edits made in the advanced editor
     rulesetData = RULESET;
   }
 });
+
+for (const [label, answered] of [
+  // The engine logs a rule whose terminal action lost to an earlier one (spec §3.3).
+  ["an earlier rule shadows it", { rule: "early", actions: ["respond"], status: 500, shadowed: [{ rule: "retry-1", ruleset: "main" }] }],
+  // After its failures the scene passes requests through, and a later rule may answer.
+  ["a later rule answers after it", { rule: "late", actions: ["timeout"], status: null, outcome: "timeout" }],
+]) {
+  test(`requests: a scene says so instead of a forecast when ${label}`, async () => {
+    await sceneFromFixture();
+    const [events] = FakeEventSource.open("/api/events");
+    const entry = (id, more) => JSON.stringify({ ...ENTRY, id, ts: new Date().toISOString(), ...more });
+    // Its own rule, or a rule that only adds a delay, leaves the forecast alone.
+    events.emit("request", entry(`${label}-own`, { rule: "retry-1", actions: ["respond"], status: 503 }));
+    events.emit("request", entry(`${label}-delay`, { rule: "slow", actions: ["delay_before"], status: 200 }));
+    await batch();
+    assert.match(main().querySelector(".next-request").textContent, /下一次请求/);
+    events.emit("request", entry(label, answered));
+    await batch();
+    const next = main().querySelector(".next-request");
+    assert.match(next.textContent, new RegExp(`本轮请求被规则 ${answered.rule} 处理`));
+    assert.doesNotMatch(next.textContent, /下一次请求/);
+    assert.equal(next.querySelector("a").getAttribute("href"), "#/rules?set=main");
+  });
+}
 
 test("demo: sends only the fixed synthetic request and reuses its demo rule", async () => {
   const name = "devtest-demo";
