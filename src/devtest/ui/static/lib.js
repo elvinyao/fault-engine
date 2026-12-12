@@ -38,6 +38,27 @@ export function escapePath(path) {
   return path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const isMapping = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+// {method, path, times, status} when ``rule`` is exactly what the request page's sentence
+// says ("METHOD path: the first n times return status, then pass through"), else null: a rule
+// refined in the advanced editor is never rewritten from the sentence.
+export function retrySentence(rule) {
+  if (!isMapping(rule)) return null;
+  const { id, match, sequence, after_sequence = "passthrough", enabled = true, ...rest } = rule;
+  if (typeof id !== "string" || Object.keys(rest).length || after_sequence !== "passthrough" || enabled !== true) return null;
+  if (!isMapping(match)) return null;
+  const { methods, path_regex, ...conditions } = match;
+  if (Object.keys(conditions).length || !Array.isArray(methods) || methods.length !== 1 || typeof methods[0] !== "string") return null;
+  if (typeof path_regex !== "string") return null;
+  const path = path_regex.replace(/\\(.)/g, "$1");
+  if (escapePath(path) !== path_regex) return null;
+  if (!Array.isArray(sequence) || sequence.length !== 1 || !isMapping(sequence[0])) return null;
+  const { action, status, repeat = 1, ...more } = sequence[0];
+  if (Object.keys(more).length || action !== "respond" || !Number.isInteger(status) || !Number.isInteger(repeat)) return null;
+  return { method: methods[0], path, times: repeat, status };
+}
+
 // The longest prefix of ``path`` that ``known`` holds: where to show a problem.
 export function closestPath(path, known) {
   for (let n = path.length; n >= 0; n--) {

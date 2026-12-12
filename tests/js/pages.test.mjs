@@ -744,10 +744,79 @@ test("requests: create a retry scene and verify all matching statuses in this ro
     await open("#/requests");
     byText("button", "重测").click();
     await settle();
-    assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, { rule: "retry-1", scope: "global" });
+    assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, { rule: "retry-1" }, "every scope of the scene's rule");
     assert.equal(all("table.requests tbody tr").length, 0);
   } finally {
     recentEntries = [ENTRY];
+  }
+});
+
+// Starts a scene from the fixture request (POST /fail), whatever round an earlier test left.
+async function sceneFromFixture() {
+  await open("#/requests");
+  const history = byText("button", "查看历史请求");
+  if (history && history.textContent === "查看历史请求") {
+    history.click();
+    await settle();
+  }
+  all("button.create-from")[0].click();
+  main().querySelector("form.recipe").dispatchEvent(new Event("submit"));
+  await settle();
+}
+
+const RETRY = {
+  id: "retry-1",
+  match: { methods: ["POST"], path_regex: "/fail" },
+  sequence: [{ action: "respond", status: 503, repeat: 2 }],
+  after_sequence: "passthrough",
+};
+
+test("requests: changing a scene never rewrites a rule refined in the advanced editor", async () => {
+  try {
+    await sceneFromFixture();
+    // The user then refines the rule on the rules page.
+    const refined = {
+      ...RETRY,
+      match: { ...RETRY.match, headers: { "X-Tenant": "t1" } },
+      scope: "header:X-Run",
+      trigger: { start_at: 2 },
+      sequence: [...RETRY.sequence, { action: "timeout", seconds: 10 }],
+    };
+    rulesetData = { version: 2, rules: [refined] };
+    await open("#/requests");
+    assert.match(main().querySelector(".next-request").textContent, /高级编辑器/);
+    const puts = env.calls.filter((c) => c.method === "PUT").length;
+    byText("button", "修改场景").click();
+    const form = main().querySelector("form.recipe");
+    change(form.querySelector('input[name="times"]'), "3");
+    form.dispatchEvent(new Event("submit"));
+    await settle();
+    assert.equal(env.calls.filter((c) => c.method === "PUT").length, puts, "the refined rule is not saved over");
+    assert.match(notice(), /高级/);
+    byText("button", "重测").click();
+    await settle();
+    assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, { rule: "retry-1" });
+  } finally {
+    rulesetData = RULESET;
+  }
+});
+
+test("requests: a scene follows sentence-sized edits made in the advanced editor", async () => {
+  try {
+    await sceneFromFixture();
+    rulesetData = { version: 2, rules: [{ ...RETRY, sequence: [{ action: "respond", status: 500, repeat: 3 }] }] };
+    await open("#/requests");
+    assert.match(main().querySelector(".run-grid").textContent, /预期500 → 500 → 500 → 200/);
+    byText("button", "修改场景").click();
+    const form = main().querySelector("form.recipe");
+    assert.equal(String(form.querySelector('input[name="times"]').value), "3");
+    change(form.querySelector('input[name="status"]'), "502");
+    form.dispatchEvent(new Event("submit"));
+    await settle();
+    const saved = env.calls.findLast((c) => c.method === "PUT").body.data.rules;
+    assert.deepEqual(saved, [{ ...RETRY, sequence: [{ action: "respond", status: 502, repeat: 3 }] }]);
+  } finally {
+    rulesetData = RULESET;
   }
 });
 
@@ -761,7 +830,9 @@ test("demo: sends only the fixed synthetic request and reuses its demo rule", as
     if (url === "/api/demo/start") return [200, { name }];
     if (url === "/api/demo/send") return [200, { status: 200 }];
     if (url === `/api/rulesets/${name}` && method === "GET") {
-      return [200, { version: "v", data: { version: 2, rules: [{ id: "retry-1" }] } }];
+      // The demo rule as the sentence wrote it last time.
+      const rule = { id: "retry-1", match: { methods: ["GET"], path_regex: path }, sequence: [{ action: "respond", status: 503, repeat: 2 }], after_sequence: "passthrough" };
+      return [200, { version: "v", data: { version: 2, rules: [rule] } }];
     }
     if (url === `/api/rulesets/${name}`) return [200, { reloaded: [{ profile: name, ok: true }] }];
     if (url.startsWith(`/api/profiles/${name}/`)) return [200, { counters: [], removed: 0 }];

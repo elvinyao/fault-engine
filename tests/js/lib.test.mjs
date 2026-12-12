@@ -12,6 +12,7 @@ import {
   parseValue,
   pathKey,
   resultOf,
+  retrySentence,
   shortTime,
   statusList,
   stepTitle,
@@ -111,4 +112,31 @@ test("overlap finds how much of a stream the tail already shows", () => {
   assert.equal(overlap([], ["a"]), 0);
   assert.equal(overlap(["a", "b"], ["a", "b"]), 2);
   assert.equal(overlap(["x", "x"], ["x", "y"]), 1);
+});
+
+test("retrySentence reads back only a rule the request page's sentence can say in full", () => {
+  const rule = {
+    id: "retry-1", match: { methods: ["GET"], path_regex: "/v1/x\\.2" },
+    sequence: [{ action: "respond", status: 503, repeat: 2 }], after_sequence: "passthrough",
+  };
+  assert.deepEqual(retrySentence(rule), { method: "GET", path: "/v1/x.2", times: 2, status: 503 });
+  assert.deepEqual(retrySentence({ ...rule, enabled: true, after_sequence: undefined }), { method: "GET", path: "/v1/x.2", times: 2, status: 503 });
+  assert.equal(retrySentence({ ...rule, sequence: [{ action: "respond", status: 503 }] }).times, 1);
+  for (const refined of [
+    { ...rule, scope: "header:X-Run" },
+    { ...rule, trigger: { start_at: 2 } },
+    { ...rule, enabled: false },
+    { ...rule, after_sequence: "cycle" },
+    { ...rule, match: { ...rule.match, headers: { "X-Tenant": "t1" } } },
+    { ...rule, match: [rule.match] },
+    { ...rule, match: { ...rule.match, path_regex: "/v1/orders/\\d+" } },
+    { ...rule, match: { ...rule.match, methods: ["GET", "POST"] } },
+    { ...rule, sequence: [...rule.sequence, { action: "timeout", seconds: 10 }] },
+    { ...rule, sequence: [{ ...rule.sequence[0], headers: { "Retry-After": "1" } }] },
+    { ...rule, sequence: [{ use: "action/503-retry-after" }] },
+    undefined,
+    "retry-1",
+  ]) {
+    assert.equal(retrySentence(refined), null, JSON.stringify(refined));
+  }
 });

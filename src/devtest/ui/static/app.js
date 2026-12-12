@@ -12,6 +12,7 @@ import {
   parseValue,
   pathKey,
   resultOf,
+  retrySentence,
   shortTime,
   statusList,
   stepTitle,
@@ -1455,6 +1456,7 @@ async function scriptsPage(main, life) {
 // ---------------------------------------------------------------- 请求 (requests)
 
 const MAX_ROWS = 500;
+const REFINED = "规则已在高级编辑器中修改";
 
 async function requestsPage(main, life) {
   const profile = life.profile;
@@ -1491,6 +1493,9 @@ async function requestsPage(main, life) {
   let run = currentRun(profile.name);
   let runOnly = Boolean(run);
   let verdict = null;
+  // Shown instead of the next-request forecast when the scene's rule is not what the
+  // sentence says: the forecast would be wrong.
+  let ruleNote = "";
   let draft = false;
   let pending = false;
   let sending = false;
@@ -1606,12 +1611,18 @@ async function requestsPage(main, life) {
         const previous = demo ? { rule: "retry-1" } :
           existing || (run?.set === values.set && run.path === values.path && run.method === values.method ? run : null);
         const i = previous ? data.rules.findIndex((item) => item?.id === previous.rule) : -1;
+        // The sentence rewrites only a rule it can say in full; anything refined in the
+        // advanced editor (conditions, scope, trigger, more steps) stays as it is.
+        if (i >= 0 && !retrySentence(data.rules[i])) {
+          if (previous === run) setRuleNote(REFINED);
+          return notice(`规则 ${previous.rule} 已在高级编辑器中修改，请在高级规则中调整。`);
+        }
         let id = i >= 0 ? previous.rule : "retry-1";
         if (i < 0) {
           let n = 1;
           while (data.rules.some((rule) => rule?.id === id)) id = `retry-${++n}`;
         }
-        const rule = { id, match: { methods: [values.method], path_regex: escapePath(values.path) },
+        const rule = { ...(i >= 0 ? data.rules[i] : {}), id, match: { methods: [values.method], path_regex: escapePath(values.path) },
           sequence: [{ action: "respond", status: values.status, repeat: values.times }], after_sequence: "passthrough" };
         const updated = data.rules.slice();
         if (i >= 0) updated[i] = rule;
@@ -1621,6 +1632,7 @@ async function requestsPage(main, life) {
         if (!saved.ok) return failed(saved);
         run = { ...values, rule: id, since: null };
         rememberRun(profile.name, run);
+        ruleNote = "";
         draft = false;
         recipe.replaceChildren();
         if (saved.data.reloaded.some((item) => item.profile === profile.name && !item.ok)) {
@@ -1643,8 +1655,36 @@ async function requestsPage(main, life) {
     (demo ? times : path).focus();
   }
 
+  // The scene's rule as saved: a sentence-sized edit made in the advanced editor updates
+  // the scene; a refinement the sentence cannot say marks it advanced.
+  let synced = 0;
+  async function syncRule() {
+    if (!run) return;
+    const asked = run;
+    const mine = ++synced;
+    const result = await api("GET", `/api/rulesets/${enc(asked.set)}`);
+    if (life.ended || mine !== synced || run !== asked || !result.ok) return;
+    const rules = Array.isArray(result.data.data?.rules) ? result.data.data.rules : [];
+    const saved = rules.find((rule) => rule?.id === asked.rule);
+    const sentence = retrySentence(saved);
+    if (sentence && ["method", "path", "times", "status"].some((key) => sentence[key] !== run[key])) {
+      run = { ...run, ...sentence };
+      rememberRun(profile.name, run);
+      verdict = null;
+      render();
+    }
+    setRuleNote(sentence ? "" : saved ? REFINED : `规则 ${asked.rule} 已不存在`);
+  }
+
+  function setRuleNote(text) {
+    if (ruleNote === text) return;
+    ruleNote = text;
+    renderRun();
+  }
+
   async function beginRun() {
-    const result = await api("POST", `/api/profiles/${enc(profile.name)}/reset`, { rule: run.rule, scope: "global" });
+    // Every scope: a rule refined to count per header still starts the round from zero.
+    const result = await api("POST", `/api/profiles/${enc(profile.name)}/reset`, { rule: run.rule });
     if (life.ended) return;
     if (!result.ok) {
       if (result.status === 409) return notice("请先在连接页面启动当前配置，再点「开始重测」。");
@@ -1672,8 +1712,8 @@ async function requestsPage(main, life) {
     if (!run) return;
     const actual = verdict?.actual.statuses ?? rows.filter(inRun).reverse().map(resultOf).filter((value) => value != null);
     const expected = [...Array(run.times).fill(run.status), run.recovered];
-    const next = !run.since ? "启动代理后，点击「开始重测」。" : !counterProfile ? "代理未运行" :
-      counter && counter.count >= run.times ? `下一次请求将放行（预期 ${run.recovered}）` : `下一次请求将返回 ${run.status}`;
+    const next = ruleNote || (!run.since ? "启动代理后，点击「开始重测」。" : !counterProfile ? "代理未运行" :
+      counter && counter.count >= run.times ? `下一次请求将放行（预期 ${run.recovered}）` : `下一次请求将返回 ${run.status}`);
     const title = verdict ? (verdict.matched ? (demo ? "演示通过" : "本轮通过") : verdict.complete ? "本轮未通过" : "日志不完整") : "本轮进度";
     const check = h("button", { class: demo ? "" : "primary", type: "button", disabled: !run.since || pending || sending, onclick: async () => {
       const checked = run;
@@ -1937,6 +1977,7 @@ async function requestsPage(main, life) {
   setPaused(false);
   await loadNames();
   await reload();
+  await syncRule();
 }
 
 // The page to go to when a page needs a profile and there is none.
