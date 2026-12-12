@@ -812,8 +812,11 @@ async def test_request_log_and_control_socket(tmp_path, upstream):
         assert state["logs"]["requests"].endswith("requests.log")
         status, one = await proxy.call("GET", "/state?rule=slow&limit=1")
         assert [row["rule"] for row in one["counters"]] == ["slow"]
+        logged = proxy.requests()
         status, removed = await proxy.call("POST", "/reset", json={"rule": "fail"})
-        assert status == 200 and removed == {"removed": 1}
+        assert status == 200 and removed["removed"] == 1 and set(removed) == {"removed", "at"}
+        # On the request log's clock and in its format: after every request logged before.
+        assert logged and all(entry["ts"] <= removed["at"] for entry in logged)
         status, state = await proxy.call("GET", "/state")
         assert "fail" not in {row["rule"] for row in state["counters"]}
 

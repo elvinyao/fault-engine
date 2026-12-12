@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import socket
 import stat
 import tempfile
+import time
+from datetime import datetime
 from pathlib import Path
 
 import aiohttp
@@ -71,8 +74,15 @@ async def test_endpoints(short_dir):
             for bad in ("limit=x", "limit=-1", "limit=1000000"):
                 async with client.get(base + "/state?" + bad) as r:
                     assert r.status == 400
+            before = time.time()
             async with client.post(base + "/reset") as r:
-                assert await r.json() == {"removed": 2}
+                answer = await r.json()
+            # ``at``: when the counters were reset, in the request log's ``ts`` format, so a
+            # retry round starts on the proxy's clock, not the browser's.
+            assert answer["removed"] == 2 and set(answer) == {"removed", "at"}
+            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", answer["at"])
+            at = datetime.fromisoformat(answer["at"]).timestamp()
+            assert int(before * 1000) / 1000 <= at <= time.time()
             async with client.post(base + "/reset", json={"rule": "a", "scope": "global"}) as r:
                 assert r.status == 200
             for bad in ({"rule": 1}, {"other": "x"}, ["rule"]):

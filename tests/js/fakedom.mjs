@@ -303,7 +303,8 @@ export function install({ respond }) {
   const window = new Element("window");
   const stored = new Map();
   window.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, String(value)) };
-  const location = { hash: "" };
+  // Not the default UI port, so a page that assumes 8000 shows it.
+  const location = { hash: "", origin: "http://127.0.0.1:8123" };
   const calls = [];
   globalThis.document = document;
   globalThis.window = window;

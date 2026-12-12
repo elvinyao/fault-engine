@@ -321,8 +321,10 @@ async def test_browser_demo_sends_only_synthetic_requests_and_verifies_a_round(u
     }
     version = (await ui.call("GET", ruleset))["version"]
     await ui.call("PUT", ruleset, {"data": rules, "version": version})
-    await ui.call("POST", f"/api/profiles/{profile}/reset", {"rule": "retry-1", "scope": "global"})
-    since = datetime.now(UTC).isoformat()
+    # The round starts when the proxy reset the counters, on its clock.
+    reset = await ui.call("POST", f"/api/profiles/{profile}/reset", {"rule": "retry-1"})
+    since = reset["at"]
+    assert datetime.fromisoformat(since) <= datetime.now(UTC)
     assert [(await ui.call("POST", "/api/demo/send"))["status"] for _ in range(3)] == [
         503,
         503,
@@ -354,6 +356,27 @@ async def test_browser_demo_refuses_a_repurposed_profile(ui):
     await ui.call("POST", "/api/demo/start", status=409)
     await ui.call("POST", "/api/profiles/devtest-demo/start")
     await ui.call("POST", "/api/demo/send", status=409)
+
+
+async def test_browser_demo_keeps_a_demo_profile_made_over_either_loopback_family(ui):
+    # Made while the browser reached the UI over IPv6; now it comes over IPv4, same UI port.
+    port = ui.client.server.port
+    await ui.call(
+        "POST",
+        "/api/profiles",
+        {"name": "devtest-demo", "template": "reverse-single", "origins": [f"http://[::1]:{port}"]},
+        status=201,
+    )
+    assert await ui.call("POST", "/api/demo/start") == {"name": "devtest-demo"}
+    await ui.call("POST", "/api/profiles/devtest-demo/stop")
+    # Another port is another upstream: still refused.
+    other = {"origins": [f"http://[::1]:{port + 1}"], "template": "reverse-single"}
+    await ui.call("POST", "/api/profiles", {"name": "demo-other", **other}, status=201)
+    profile = ui.data.profile_path("devtest-demo")
+    profile.write_text(
+        ui.data.profile_path("demo-other").read_text().replace("demo-other", "devtest-demo")
+    )
+    await ui.call("POST", "/api/demo/start", status=409)
 
 
 async def test_request_log_names_the_rule_that_answered_a_retry_scene(ui):

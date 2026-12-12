@@ -377,14 +377,15 @@ async function profilesPage(main, life) {
     for (const mode of p.modes) {
       const forward = "forward" in mode;
       const endpoint = `http://127.0.0.1:${mode.port}`;
+      // The CA from this UI as the browser reaches it: its port need not be 8000 (--port).
       const command = forward
-        ? `curl -o devtest-ca.pem http://127.0.0.1:8000/ca.pem && curl -i -x ${endpoint} --cacert devtest-ca.pem https://example.com/`
+        ? `curl -o devtest-ca.pem ${location.origin}/ca.pem && curl -i -x ${endpoint} --cacert devtest-ca.pem https://example.com/`
         : `curl -i ${endpoint}/`;
       out.push(h("div", { class: "connection-mode" },
-        h("h3", {}, forward ? "正向代理 · Mac 客户端代理地址" : "反向代理 · Mac 客户端 Base URL"),
+        h("h3", {}, forward ? "正向代理 · 客户端代理地址" : "反向代理 · 客户端 Base URL"),
         h("div", { class: "bar" }, h("code", {}, endpoint), copyButton(() => endpoint)),
         forward
-          ? h("p", { class: "muted" }, "HTTP 可直接使用。浏览器中测试 HTTPS 时，下载 CA PEM 并在 macOS 钥匙串中信任；下方 curl 仅为这一次调用信任它。")
+          ? h("p", { class: "muted" }, "HTTP 可直接使用。测试 HTTPS 时，先下载 CA 证书并在系统或浏览器中信任；下方 curl 仅为这一次调用信任它。")
           : h("p", { class: "muted" }, `转发到 ${mode.reverse}；客户端无需安装证书。`),
         h("div", { class: "command" }, h("code", {}, command), copyButton(() => command)),
       ));
@@ -542,7 +543,7 @@ async function profilesPage(main, life) {
       origins.rows = Math.max(1, reverse.length);
       origins.placeholder = reverse.map((m) => m.reverse).join("\n");
       preview.replaceChildren(h("p", { class: "muted" }, reverse.length
-        ? `填写 ${reverse.length} 个真实上游。创建后会显示分配到的 Mac 本机端口。`
+        ? `填写 ${reverse.length} 个真实上游。创建后会显示分配到的本机端口。`
         : "应用无需更改 Base URL；启动后将客户端设置为使用此代理。"));
     };
     const submit = async (event) => {
@@ -1714,7 +1715,10 @@ async function requestsPage(main, life) {
       if (result.status === 409) return notice("请先在连接页面启动当前配置，再点「开始重测」。");
       return failed(result);
     }
-    run = { ...run, since: new Date().toISOString() };
+    // The proxy's own time of the reset: on the request log's clock, and no request decided
+    // after the reset falls before it. The browser's clock only if a proxy does not say.
+    const at = result.data?.at;
+    run = { ...run, since: typeof at === "string" && !Number.isNaN(Date.parse(at)) ? at : new Date().toISOString() };
     rememberRun(profile.name, run);
     runOnly = true;
     counter = null;

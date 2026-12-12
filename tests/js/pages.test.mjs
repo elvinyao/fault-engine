@@ -272,7 +272,11 @@ test("workspace keeps a selected profile in browser storage and scopes the journ
     assert.ok(heads.every((head) => head.querySelector("button.start, button.stop")));
     assert.equal(current(), "b");
     assert.equal(all(".connection-mode").length, 1, "only the current profile shows how to connect");
-    assert.match(main().querySelector(".row.current .connection-mode").textContent, /18002/);
+    const connect = main().querySelector(".row.current .connection-mode").textContent;
+    assert.match(connect, /18002/);
+    // The CA comes from the UI the browser is on, whatever its port; any client OS.
+    assert.ok(connect.includes("curl -o devtest-ca.pem http://127.0.0.1:8123/ca.pem"), connect);
+    assert.doesNotMatch(main().textContent, /Mac|macOS|:8000/);
     byText("button", "设为当前").click();
     await settle();
     assert.equal(picker().value, "a");
@@ -867,6 +871,21 @@ test("requests: a scene follows sentence-sized edits made in the advanced editor
     assert.deepEqual(saved, [{ ...RETRY, sequence: [{ action: "respond", status: 502, repeat: 3 }] }]);
   } finally {
     rulesetData = RULESET;
+  }
+});
+
+test("requests: a round starts when the proxy reset the counters, not on the browser clock", async () => {
+  const at = "2026-12-12T05:00:00.000Z"; // the proxy's clock, unlike the browser's
+  answerOverride = (method, url, body) =>
+    method === "POST" && url === "/api/profiles/a/reset" ? [200, { removed: 1, at }] : answer(method, url, body);
+  try {
+    await sceneFromFixture();
+    assert.match(main().querySelector(".run-actions").textContent, new RegExp(`本轮开始 ${new Date(at).toLocaleTimeString()}`));
+    byText("button", "验收本轮").click();
+    await settle();
+    assert.equal(env.calls.findLast((c) => c.url === "/api/verify").body.since, at);
+  } finally {
+    answerOverride = null;
   }
 });
 

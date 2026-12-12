@@ -362,18 +362,24 @@ async def profile_reset(request: web.Request) -> web.Response:
     return await _control(request, name, "POST", "/reset", payload)
 
 
-def _demo_origin(request: web.Request) -> str:
+def _demo_origins(request: web.Request) -> tuple[str, str]:
+    """This UI over loopback: the family the browser came in on first, then the other one.
+
+    A demo profile made over one family stays the built-in demo when the browser later comes
+    in over the other: both name this UI on the same port.
+    """
     listener = request.transport.get_extra_info("sockname") if request.transport else None
     if not isinstance(listener, tuple) or len(listener) < 2:
         raise BadRequest("demo requires a TCP UI listener")
     host, port = listener[:2]
-    return f"http://{'[::1]' if ':' in host else '127.0.0.1'}:{port}"
+    v4, v6 = f"http://127.0.0.1:{port}", f"http://[::1]:{port}"
+    return (v6, v4) if ":" in host else (v4, v6)
 
 
-def _demo_mode(profile: Profile | None, origin: str) -> ReverseMode:
+def _demo_mode(profile: Profile | None, origins: tuple[str, str]) -> ReverseMode:
     if profile and len(profile.modes) == 1 and not profile.mitmdump_args:
         mode = profile.modes[0]
-        if isinstance(mode, ReverseMode) and mode.reverse == origin:
+        if isinstance(mode, ReverseMode) and mode.reverse in origins:
             return mode
     raise Conflict("demo profile must use only the built-in demo upstream")
 
@@ -381,15 +387,15 @@ def _demo_mode(profile: Profile | None, origin: str) -> ReverseMode:
 async def start_demo(request: web.Request) -> web.Response:
     await _body(request, set())
     data, procs = request.app[KEY_DATA], request.app[KEY_PROCS]
-    origin = _demo_origin(request)
+    origins = _demo_origins(request)
     try:
-        create_profile(data, "reverse-single", DEMO_NAME, origins=[origin])
+        create_profile(data, "reverse-single", DEMO_NAME, origins=[origins[0]])
     except FileExistsError:
         pass
-    _demo_mode(data.load_profile(DEMO_NAME), origin)
+    _demo_mode(data.load_profile(DEMO_NAME), origins)
     if procs.status(DEMO_NAME).state != "running":
         await procs.start(DEMO_NAME)
-    _demo_mode(procs.launched(DEMO_NAME), origin)
+    _demo_mode(procs.launched(DEMO_NAME), origins)
     return _json({"name": DEMO_NAME})
 
 
@@ -398,7 +404,7 @@ async def send_demo_request(request: web.Request) -> web.Response:
     procs = request.app[KEY_PROCS]
     if procs.status(DEMO_NAME).state != "running":
         raise Conflict("demo profile is not running")
-    mode = _demo_mode(procs.launched(DEMO_NAME), _demo_origin(request))
+    mode = _demo_mode(procs.launched(DEMO_NAME), _demo_origins(request))
     try:
         timeout = aiohttp.ClientTimeout(total=5)
         async with aiohttp.ClientSession(

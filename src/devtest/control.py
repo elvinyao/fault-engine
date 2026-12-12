@@ -1,8 +1,8 @@
 """The per-process control socket: a small HTTP API on a Unix socket, never on TCP.
 
 ``GET /health``, ``GET /state`` (``?rule=`` and ``?limit=`` narrow the counters),
-``POST /reset`` (JSON ``{"rule"?, "scope"?}``) and ``POST /reload``. Only the owner of the
-socket file can connect (mode 0600).
+``POST /reset`` (JSON ``{"rule"?, "scope"?}``; answers ``{removed, at}``) and
+``POST /reload``. Only the owner of the socket file can connect (mode 0600).
 """
 
 from __future__ import annotations
@@ -13,11 +13,14 @@ import logging
 import os
 import socket
 import stat
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from aiohttp import web
+
+from devtest.reqlog import timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +75,10 @@ def application(handlers: Handlers) -> web.Application:
         rule, scope = body.get("rule"), body.get("scope")
         if not all(v is None or isinstance(v, str) for v in (rule, scope)):
             return _problem(400, "rule and scope must be strings")
-        return web.json_response({"removed": handlers.reset(rule, scope)})
+        removed = handlers.reset(rule, scope)
+        # Read in the same step as the reset, with no await between: no request is decided in
+        # between, and the request log's ``ts`` uses the same clock and format.
+        return web.json_response({"removed": removed, "at": timestamp(time.time())})
 
     async def reload(_: web.Request) -> web.Response:
         result = handlers.reload()
