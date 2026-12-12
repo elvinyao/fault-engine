@@ -98,14 +98,14 @@ class TestAgentPathGuard(unittest.TestCase):
             "guard_agent_paths.py",
             {
                 "cwd": str(REPO_ROOT),
-                "tool_input": {"file_path": str(REPO_ROOT / "src/fault_engine/engine.py")},
+                "tool_input": {"file_path": str(REPO_ROOT / "src/devtest/engine.py")},
             },
             cli_args=["--agent", "dev"],
         )
         self.assertIsNone(parse_permission_decision(allowed.stdout)[0])
 
-        # dev also owns examples and the user-facing usage docs that must follow behavior changes.
-        for path in ("examples/scenarios.yaml", "docs/usage.md", "pyproject.toml"):
+        # dev also owns the Docker files and the user-facing docs that must follow behavior changes.
+        for path in ("Dockerfile", "docs/rules.md", "docs/usage.md", "pyproject.toml"):
             proc = run_hook(
                 "guard_agent_paths.py",
                 {"cwd": str(REPO_ROOT), "tool_input": {"file_path": str(REPO_ROOT / path)}},
@@ -152,7 +152,7 @@ class TestAgentPathGuard(unittest.TestCase):
             )
 
         for path in (
-            "src/fault_engine/engine.py",
+            "src/devtest/engine.py",
             "tests/__snapshots__/snap.ambr",
             "PLAN.md",
             ".agent/run.sh",
@@ -169,13 +169,13 @@ class TestAgentPathGuard(unittest.TestCase):
     def test_pm_architect_reviewer_scribe_boundaries(self) -> None:
         cases = [
             ("pm", "PLAN.md", None),
-            ("pm", "src/fault_engine/cli.py", "deny"),
+            ("pm", "src/devtest/cli.py", "deny"),
             ("architect", "docs/adr/0001-acl.md", None),
             ("architect", ".importlinter", None),
             ("architect", "docs/superpowers/specs/2026-12-06-console-p1-design.md", None),
-            ("architect", "src/fault_engine/engine.py", "deny"),
+            ("architect", "src/devtest/engine.py", "deny"),
             ("reviewer", "PLAN.md", "deny"),
-            ("reviewer", "src/fault_engine/engine.py", "deny"),
+            ("reviewer", "src/devtest/engine.py", "deny"),
             ("scribe", "docs/sessions/2026-11-26-abc123.md", None),
             ("scribe", "docs/sessions/LATEST.md", None),
             ("scribe", "docs/sessions/raw/2026-11-26_abc123.jsonl", "deny"),
@@ -329,7 +329,7 @@ class TestPostEditVerify(unittest.TestCase):
             "post_edit_verify.py",
             {
                 "cwd": str(REPO_ROOT),
-                "tool_input": {"file_path": str(REPO_ROOT / "src/fault_engine/engine.py")},
+                "tool_input": {"file_path": str(REPO_ROOT / "src/devtest/engine.py")},
             },
         )
         self.assertEqual(proc.returncode, 0)

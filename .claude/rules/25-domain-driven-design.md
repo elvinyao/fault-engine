@@ -15,7 +15,7 @@ Apply DDD strictly where business complexity pays for it. Simple plumbing stays 
 - **Activation Criteria**: Enter `domain/` modeling ONLY when genuine business rules, non-trivial invariants, multi-step policies/SLAs, or conflicting terminology across systems exist — and for legacy refactors, ONLY after Phase 4 cutover is verified complete.
 
 ## 2. Knowledge Crunching & Ubiquitous Language (Ch.1–3, Ch.9)
-- **One Shared Language Per Bounded Context**: Maintain `docs/architecture/glossary.md` and keep terms aligned 1:1 across functional specs (式样书), code symbols, UT/IT specs (`docs/test-specs/`), usage docs and scenario examples (`docs/usage.md`, `examples/scenarios.yaml`), and session logs.
+- **One Shared Language Per Bounded Context**: Maintain `docs/architecture/glossary.md` and keep terms aligned 1:1 across functional specs (式样书), code symbols, UT/IT specs (`docs/test-specs/`), usage docs and the rule reference (`docs/usage.md`, `docs/rules.md`), and session logs.
 - **Model Out Loud**: Walk through core scenarios in prose using model names; if explaining a workflow feels convoluted or requires translating "spec terms" to "code terms", refine model and vocabulary together.
 - **Contemplate Contradictions**: Conflicting rules between specs, templates, or code usually expose a missing domain concept or a hidden Bounded Context split. Surface them explicitly (`TODO(human)` / `ESCALATE`) instead of papering over them.
 - **Minimal Living Diagrams**: *"The model is not the diagram."* Keep diagrams tiny (3–5 core concepts + concise prose) and archive obsolete docs.

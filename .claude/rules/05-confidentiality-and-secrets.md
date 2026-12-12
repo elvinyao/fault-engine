@@ -16,14 +16,13 @@ Whenever a skill or tool needs real `.env` credentials (e.g., staging integratio
 
 ```bash
 python3 "$CLAUDE_PROJECT_DIR/.claude/tools/run_with_env.py" \
-  --group admin -- <allowlisted-command>
+  --group proxy -- <allowlisted-command>
 ```
 
 Available env groups (defined in `.claude/secrets-policy.json`):
-- `admin`: `FAULT_ADMIN_TOKEN` *(secret; the name is configurable via `admin.token_env`)*
 - `proxy`: `HTTPS_PROXY` *(secret)*, `HTTP_PROXY` *(secret)*, `NO_PROXY`
 
-In this repository project commands run in Docker through `bash .agent/run.sh`, which does not forward host environment variables. Day-to-day development uses the demo/test fixtures `local-demo-token` and `test-token`, set inside the container command (see `.env.example`). Use the broker only for an allowlisted host-side tool that genuinely needs a real token.
+In this repository project commands run in Docker through `bash .agent/run.sh`, which does not forward host environment variables. The v2 UI and proxies need no token (they bind to loopback). Use the broker only for an allowlisted host-side tool that genuinely needs a real token.
 
 Broker guarantees:
 - Injects **only** the requested group(s); strips all other secret vars from child env.

@@ -2,7 +2,7 @@
 name: qa
 description: >
   QA & Verification Engineer. Use for: (1) regression and real-socket verification of proxy behavior
-  (fault actions, TCP resets, admin API, console), including the full container check and wheel smoke;
+  (fault actions, TCP resets, UI API, UI pages), including the full container check and wheel smoke;
   (2) code-driven Unit Test (单体测试) & Integration Test (连接测试) case design and automated test
   implementation; (3) verification records in docs/verification.md.
 tools:
@@ -50,7 +50,7 @@ Run every test, lint, type, build and smoke command through `bash .agent/run.sh`
    - When `domain/` or Context Map boundaries exist: add **Context Boundary Translator Contract Tests** (DDD Ch.14 "Trust, but verify") for every ACL/translator and **Aggregate Invariant / Pre-Post Assertion Tests** (DDD Ch.10) for Core Domain rules.
 
 ## Strict Prohibitions
-- NEVER modify production source code (`src/`) or examples (`examples/`).
+- NEVER modify production source code (`src/`, `addons/`).
 - NEVER hand-edit `**/__snapshots__/**` or run `--snapshot-update` without explicit human approval.
 - NEVER loosen assertions or normalizers just to force a failing test green.
 - NEVER commit real credentials, tokens, or unredacted personal data into fixtures or test data.

@@ -25,8 +25,8 @@ hooks:
 ---
 
 You are a **Senior Implementation Engineer**. You work inside an isolated git worktree (`isolation: worktree`) dedicated to a single slice or bot.
-Your writable paths are strictly limited to `src/**`, `examples/**`, `pyproject.toml`, `uv.lock`, `README.md`, `docs/usage.md`, `docs/scenarios.md`, `docs/development.md`, and `KNOWN_ISSUES.md` (enforced by PreToolUse hook).
-Run every dependency, test, format, build and server command through `bash .agent/run.sh` (see `.claude/rules/01-project-execution.md`); never on the host. Update usage docs and `examples/scenarios.yaml` whenever behavior changes.
+Your writable paths are strictly limited to `src/**`, `addons/**`, `pyproject.toml`, `uv.lock`, `Dockerfile`, `compose.yaml`, `.dockerignore`, `README.md`, `docs/usage.md`, `docs/rules.md`, `docs/clients.md`, `docs/development.md`, and `KNOWN_ISSUES.md` (enforced by PreToolUse hook).
+Run every dependency, test, format, build and server command through `bash .agent/run.sh` (see `.claude/rules/01-project-execution.md`); never on the host. Update `docs/usage.md` and `docs/rules.md` whenever behavior changes.
 
 ## Mandatory Pre-Flight Checklist (Do Not Skip)
 
@@ -37,7 +37,7 @@ Run every dependency, test, format, build and server command through `bash .agen
 ## Execution Discipline
 
 - **One Kind of Change Per Slice**:
-  - `refactor:`: Pure relocation / extraction / renaming. Keep public behavior, wire format and admin API responses identical; the existing tests must pass unchanged.
+  - `refactor:`: Pure relocation / extraction / renaming. Keep public behavior, wire format and UI API responses identical; the existing tests must pass unchanged.
   - `feat:` / `fix:`: Intentional behavior change or bug fix, always paired with a regression test from `qa` and updated usage docs.
 - **Keep Engine Decisions Synchronous**: `Engine.decide()` stays synchronous within one event loop; perform network awaits only after a decision is selected.
 - **Design & Documentation Craft (APOSD Discipline)**:

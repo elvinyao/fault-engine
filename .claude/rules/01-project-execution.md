@@ -1,4 +1,4 @@
-# Project Execution Rules (Fault Engine)
+# Project Execution Rules (mitmdump-devtest)
 
 `AGENTS.md` is the authoritative project guide; where any agent, skill or template text conflicts with it, `AGENTS.md` wins.
 
@@ -21,11 +21,12 @@ Template text asks for `pytest`, `mypy`, `ruff`, `lint-imports` evidence. In thi
 | `lint-imports` | N/A unless an `.importlinter` contract is added |
 | full gate / Definition of Done | `bash .agent/run.sh bash .agent/check.sh` (lockfile, format, Ruff, ty, pytest with branch+subprocess coverage, build, isolated wheel smoke) |
 | hook tests | `bash .agent/run.sh uv run pytest tests/hooks -q` |
-| demo | `bash .agent/run.sh --publish uv run python examples/demo.py` (host ports 18080, 18081, admin 19090, loopback only) |
+| UI page tests (Node, on the host; the runner has no Node) | `node --test tests/js/*.test.mjs` |
+| run the UI | `bash .agent/run.sh --publish uv run devtest ui --data data --host 0.0.0.0 --listen-host 0.0.0.0` (host ports 8000 and 18000-18099, loopback only) |
 
 The `post_edit_verify` hook is disabled in `.claude/agent-permissions.json` because it would run `ruff`/`pytest` on the host.
 
 ## Code Conventions
 - Python 3.12, four-space indentation, type annotations, Ruff's 100-character line limit; `snake_case` modules/functions, `PascalCase` classes.
-- Keep `Engine.decide()` synchronous within one event loop; execute network awaits only after selecting a decision.
-- Admin tokens come from `admin.token_env` (default `FAULT_ADMIN_TOKEN`); never commit real tokens. Demo/test tokens (`local-demo-token`, `test-token`) are fixtures, not secrets.
+- Keep the engine synchronous on the mitmproxy event loop; execute network awaits only after a decision.
+- The UI has no login: keep it and the proxy ports bound to loopback.

@@ -4,9 +4,9 @@
 
 ## 1. Project Overview
 
-- **Project**: Fault Engine — mitmproxy-based reverse proxy for deterministic development fault testing (see `README.md`, `AGENTS.md`).
+- **Project**: mitmdump-devtest — standard `mitmdump` with a fault-injection add-on and a web UI, for development testing (see `README.md`, `AGENTS.md`, `docs/specs/2026-12-12-devtest-v2-design.md`).
 - **Primary Owner (Human)**: repository owner.
-- **Workflow**: `/slice-workflow` with conventional prefixes (`.claude/rules/10-change-classification.md`); all commands via `bash .agent/run.sh`.
+- **Workflow**: `/slice-workflow` with conventional prefixes (`.claude/rules/10-change-classification.md`); all Python commands via `bash .agent/run.sh`.
 
 ---
 
@@ -16,33 +16,26 @@
 
 | ID | Date | Workstream | Category | Decision Needed & Options | Recommended | Blocking? | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| ESC-001 | 2026-12-06 | Console P0 (`c41a440`) | Admin security / behavior change | The admin Host guard now returns 403 for host names other than IP literals, `localhost`, `host.docker.internal` and `admin.allowed_hosts` (`/health` exempt). Options: (A) accept as shipped and document; (B) default `allowed_hosts` to permissive and make the guard opt-in. | A | No (shipped on branch, awaiting review) | `Open` |
-| ESC-002 | 2026-12-06 | Console P1 | Product scope | Runtime controls need an engine change: per-rule enable/disable and temporary per-scope overrides ("next N requests to /x return 503"). Options: (A) runtime override layer consulted before rules; (B) only enable/disable. | A | Yes, for P1 | `Open` |
+| ESC-003 | 2026-12-12 | v2 | Release | Merge `claude/devtest-v2-impl` into `main` (removes the v1 runtime; `devtest migrate` reads v1 files). Owner chose to keep it unmerged for now. | — | No | `Open` |
+| ESC-004 | 2026-12-12 | v2 | Tooling | The spec's browser walkthrough record needs Playwright browsers, which are not in `uv.lock`; installing them needs the owner's yes. | — | Yes, for the walkthrough | `Open` |
+
+ESC-001 and ESC-002 (the v1 browser console) are closed: the v2 spec decided not to merge that console, and the v2 UI replaces it.
 
 ---
 
 ## 3. Active Workstreams & Exit Gates
 
-### 3.1 Browser Console Roadmap
+### 3.1 v2 (spec `docs/specs/2026-12-12-devtest-v2-design.md`)
 
-| Phase | Scope | Status | Evidence |
-| --- | --- | --- | --- |
-| P0 | `/ui` read-only dashboard + one-click actions, `/events` SSE, `/services`, `/state?preview=next`, Host/Origin guard | Done (branch `claude/focused-shannon-7jafz1`, `c41a440`) | `docs/verification.md` 2026-12-06; 625/626 tests (IPv6 sandbox failure, see KI-001) |
-| P1 | Rule enable/disable, temporary per-scope overrides, online `explain` | Todo (blocked on ESC-002) | — |
-| P2 | Schema-driven rule editor with YAML diff, validated hot reload (atomic plan swap, counter semantics on replace) | Todo | — |
-| P3 | Export verify command / pytest snippet for CI | Partly done (verify form emits CLI command) | — |
+| Slice | Scope | Status |
+| --- | --- | --- |
+| M0 | Technical spike (slow body, truncation, TCP RST, multi-mode, hot reload) | Done |
+| S1–S6 | Rule model, engine, add-on, request log, CLI, presets and process manager | Done |
+| S7–S8 | UI API and the seven plain-JavaScript pages | Done |
+| S9 | Single Docker image, Chinese docs, v1 runtime removed | Done |
+| Walkthrough | Real-browser walkthrough record | Todo (ESC-004) |
 
-Exit gate per phase: design spec in `docs/superpowers/specs/`, `qa` regression tests, usage docs updated, full container check green, browser walkthrough recorded in `docs/verification.md`, reviewer `APPROVE` + human sign-off.
-
-### 3.2 Fault Pattern Roadmap (from `docs/fault-patterns.md`)
-
-| Item | Status |
-| --- | --- |
-| Finer client acceptance (backoff after response, Idempotency-Key summary, post-cancel observation window) | Todo |
-| Time-based recovery windows (circuit breaker open/half-open/close) | Todo |
-| Partial response patch (missing field, wrong type, Retry-After) | Todo |
-| Streaming slow-send / mid-body truncation | Todo |
-| Cross-request state machines (async job, token refresh) | Todo |
+Evidence (2026-12-12, branch `claude/devtest-v2-impl`): `bash .agent/run.sh bash .agent/check.sh` green (407 passed, 3 skipped, coverage 93%, wheel smoke passed); `node --test tests/js/*.test.mjs` 38 passed; image built and run by hand.
 
 ---
 
@@ -50,15 +43,5 @@ Exit gate per phase: design spec in `docs/superpowers/specs/`, `qa` regression t
 
 | Slice ID | Prefix | Target | Owner Agent | Prerequisite | Definition of Done | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| SLICE-001 | `test:` | Remove the port race in `test_failed_cleanup_retains_resource_and_ownership_for_retry` (KI-002) | `qa` | — | Test reserves ports without colliding with ephemeral binds; 20 consecutive full-suite runs green | `Todo` |
-| SLICE-002 | `docs:` | Design spec for console P1 runtime overrides | `architect` | ESC-002 decided | Spec in `docs/superpowers/specs/` with Design-It-Twice comparison | `Todo` |
-
----
-
-## 5. Daily / Milestone Status Digest
-
-### 2026-12-06
-- **Completed**: Console P0 shipped on branch; ported the `claude-template` generic core (rules, agents with project memory, hooks, skills, session logs) adapted to `AGENTS.md`.
-- **Blocked**: None.
-- **Human Decisions Needed**: ESC-001, ESC-002.
-- **Next Step**: Review the branch; decide ESC-001/ESC-002; then SLICE-001.
+| SLICE-001 | `test:` | Make `test_v2_engine::test_explain_large_ordinal_is_fast_or_refused` robust under load (KI-004) | `qa` | — | 20 consecutive full-suite runs green | `Todo` |
+| SLICE-002 | `feat:` | Stable default for `devtest ui --run-dir` so orphan cleanup works outside Docker (KI-005) | `dev` | — | Orphans from a crashed UI are stopped on the next start | `Todo` |

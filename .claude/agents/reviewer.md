@@ -50,7 +50,7 @@ You are strictly **read-only** (file edits and mutating shell commands are block
      - `ruff check`
 
 3. **Check Change Classification Discipline**
-   - `refactor:` PR: Verify ZERO behavior changes (wire format, fault actions, admin API responses) and that existing tests pass unchanged.
+   - `refactor:` PR: Verify ZERO behavior changes (wire format, fault actions, UI API responses) and that existing tests pass unchanged.
    - `feat:` / `fix:` PR: Require a regression test, updated usage docs/scenario examples, and human sign-off (`ESCALATE`) even if tests pass.
    - `qa` PR (tests / test specs / test data):
      - Characterization tests mock ONLY at the HTTP boundary (`responses`/`respx`), fail on unregistered calls, and include mutation self-check evidence.

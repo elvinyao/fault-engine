@@ -19,5 +19,5 @@ paths:
 - **Snapshots Are Law**: If snapshot files (`**/__snapshots__/**`) are ever introduced, never edit them by hand; updates need explicit human approval (`ALLOW_SNAPSHOT_UPDATE=1`).
 - **UT vs IT Clarity**:
   - **Unit Tests (单体测试 / UT)**: Fast, deterministic, no sockets: config validation, plan compilation, engine decisions and sampling, journal semantics, guard helpers.
-  - **Integration Tests (连接测试 / IT)**: Real listeners end to end: client → TCPBridge → mitmproxy → upstream, admin API/CLI, SSE console, resets and timeouts.
+  - **Integration Tests (连接测试 / IT)**: Real listeners end to end: client → mitmdump with the devtest add-on → upstream, the UI API and CLI, SSE, resets and timeouts.
 - **Traceability**: Record what each verification proves (and what it does not) in `docs/verification.md`.

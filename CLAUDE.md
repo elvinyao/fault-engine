@@ -15,9 +15,9 @@ Single source of truth for path globs: `.claude/agent-permissions.json`. The mai
 | Agent | Role | Writable Paths | Workspace |
 | --- | --- | --- | --- |
 | `pm` | Slicing, exit gates, Escalation Queue, status digests | `PLAN.md`, `docs/plans/**`, `docs/status/**` | Main repo |
-| `architect` | Design specs, ADRs, state-machine audits, DDD | `docs/architecture/**`, `docs/adr/**`, `docs/fault-patterns.md`, `docs/superpowers/**`, `.importlinter` | Main repo (no code edits) |
+| `architect` | Design specs, ADRs, state-machine audits, DDD | `docs/architecture/**`, `docs/adr/**`, `docs/specs/**`, `docs/superpowers/**`, `.importlinter` | Main repo (no code edits) |
 | `qa` | Regression & real-socket tests, UT/IT specs, verification records, check scripts | `tests/**` (no snapshots), `docs/test-specs/**`, `docs/verification.md`, `.agent/check*.sh`, `.agent/wheel_smoke.py` | Isolated `worktree` |
-| `dev` | `feat:` / `fix:` / `refactor:` implementation with usage docs | `src/**`, `examples/**`, `pyproject.toml`, `uv.lock`, `README.md`, `docs/usage.md`, `docs/scenarios.md`, `docs/development.md`, `KNOWN_ISSUES.md` | Isolated `worktree` |
+| `dev` | `feat:` / `fix:` / `refactor:` implementation with usage docs | `src/**`, `addons/**`, `pyproject.toml`, `uv.lock`, Docker files, `README.md`, `docs/usage.md`, `docs/rules.md`, `docs/clients.md`, `docs/development.md`, `KNOWN_ISSUES.md` | Isolated `worktree` |
 | `reviewer` | Independent PR gate (`APPROVE` / `REJECT` / `ESCALATE`) | None (read-only + read-only Bash) | Fresh context |
 | `scribe` | Session log & handoff recorder | `docs/sessions/**` (excluding `raw/**`) | Read-only Bash |
 

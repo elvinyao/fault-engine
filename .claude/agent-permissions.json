@@ -1,5 +1,5 @@
 {
-  "description": "Single source of truth for multi-agent path boundaries and automated verification hooks, adapted to the Fault Engine layout. The main session is not restricted.",
+  "description": "Single source of truth for multi-agent path boundaries and automated verification hooks, adapted to the mitmdump-devtest layout. The main session is not restricted.",
   "protected_paths": [
     "**/__snapshots__/**",
     ".env",
@@ -25,7 +25,7 @@
       "writable": [
         "docs/architecture/**",
         "docs/adr/**",
-        "docs/fault-patterns.md",
+        "docs/specs/**",
         "docs/superpowers/**",
         ".importlinter"
       ],
@@ -46,15 +46,19 @@
       ]
     },
     "dev": {
-      "description": "Implementation engineer: owns source, examples, packaging, usage docs and KNOWN_ISSUES.md.",
+      "description": "Implementation engineer: owns source, packaging, the Docker image, usage docs and KNOWN_ISSUES.md.",
       "writable": [
         "src/**",
-        "examples/**",
+        "addons/**",
         "pyproject.toml",
         "uv.lock",
+        "Dockerfile",
+        "compose.yaml",
+        ".dockerignore",
         "README.md",
         "docs/usage.md",
-        "docs/scenarios.md",
+        "docs/rules.md",
+        "docs/clients.md",
         "docs/development.md",
         "KNOWN_ISSUES.md"
       ],

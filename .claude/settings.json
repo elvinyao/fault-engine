@@ -42,7 +42,7 @@
       "Bash(bash .agent/run.sh uv run pytest:*)",
       "Bash(bash .agent/run.sh uv run ruff:*)",
       "Bash(bash .agent/run.sh uv run ty check:*)",
-      "Bash(bash .agent/run.sh uv run fault-engine:*)",
+      "Bash(bash .agent/run.sh uv run devtest:*)",
       "Bash(bash .agent/run.sh bash .agent/check.sh)"
     ]
   },
