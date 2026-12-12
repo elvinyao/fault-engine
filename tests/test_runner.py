@@ -67,5 +67,5 @@ def test_runner_preserves_arguments_working_directory_and_docker_exit(tmp_path, 
     ]
     bindings = [forwarded[i + 1] for i, arg in enumerate(forwarded) if arg == "-p"]
     assert bindings == (
-        ["127.0.0.1:18080:8080", "127.0.0.1:18081:8081", "127.0.0.1:19090:9090"] if publish else []
+        ["127.0.0.1:8000:8000", "127.0.0.1:18000-18099:18000-18099"] if publish else []
     )

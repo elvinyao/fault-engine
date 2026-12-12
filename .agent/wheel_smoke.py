@@ -1,268 +1,122 @@
-"""Exercise the installed wheel and its private HTTP compatibility boundary."""
+"""Exercise the installed wheel: packaged files, the CLI, and the UI running one mitmdump."""
 
 import asyncio
 import json
-import os
 import socket
 import subprocess
 import sys
-from contextlib import ExitStack, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from aiohttp import ClientSession, ClientTimeout
+from aiohttp import ClientSession, ClientTimeout, web
 
-import fault_engine
-from fault_engine.config import Config
-from fault_engine.runtime import Runtime
+import devtest
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 def check_installation() -> None:
-    assert fault_engine.__file__ is not None
-    assert Path(fault_engine.__file__).is_relative_to(sys.prefix), fault_engine.__file__
-    schema_result = subprocess.run(
-        [sys.executable, "-m", "fault_engine", "schema"],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=10,
+    package = Path(devtest.__file__).parent
+    assert package.is_relative_to(sys.prefix), package
+    for name in (
+        "_mitmdump/fault.py",
+        "ui/static/index.html",
+        "ui/static/app.js",
+        "ui/static/lib.js",
+        "ui/static/app.css",
+        "presets/snippets/action/503-retry-after.yaml",
+        "presets/profiles/reverse-single.yaml",
+    ):
+        assert (package / name).is_file(), name
+
+
+async def check_ui(data: Path) -> None:
+    async def hello(_: web.Request) -> web.Response:
+        return web.Response(text="upstream")
+
+    upstream = web.Application()
+    upstream.router.add_get("/{tail:.*}", hello)
+    runner = web.AppRunner(upstream)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    origin = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    port = free_port()
+    ui = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "devtest", "ui", "--data", str(data), "--port", str(port)
     )
-    assert json.loads(schema_result.stdout)["type"] == "object"
-    with TemporaryDirectory() as directory:
-        config_path = str(Path(directory) / "retry.yaml")
-        for args in (
-            [
-                "init",
-                config_path,
-                "--upstream",
-                "http://127.0.0.1:9",
-                "--preset",
-                "retry",
-                "--service",
-                "wheel",
-            ],
-            ["validate", config_path],
-        ):
-            subprocess.run(
-                [sys.executable, "-m", "fault_engine", *args],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=10,
+    base = f"http://127.0.0.1:{port}"
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=30)) as http:
+            for _ in range(600):  # the first start makes the CA key
+                try:
+                    async with http.get(f"{base}/") as response:
+                        assert "app.js" in await response.text()
+                        break
+                except OSError:
+                    await asyncio.sleep(0.1)
+            else:
+                raise AssertionError("the UI did not start")
+            async with http.get(f"{base}/static/app.js") as response:
+                assert response.status == 200
+            body = {"template": "reverse-single", "name": "smoke", "origins": [origin]}
+            async with http.post(f"{base}/api/profiles", json=body) as response:
+                assert response.status == 201, await response.text()
+            async with http.get(f"{base}/api/rulesets/smoke") as response:
+                version = (await response.json())["version"]
+            ruleset = (
+                "version: 2\nrules:\n  - id: fail\n    match: {path: /fail}\n"
+                "    sequence: [{use: action/503-retry-after}]\n"
             )
-        explained = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "fault_engine",
-                "explain",
-                config_path,
-                "--service",
-                "wheel",
-                "--path",
-                "/retry",
-                "--header",
-                "X-Test-Run-ID: wheel-run",
-                "--ordinal",
-                "3",
-            ],
+            put = {"text": ruleset, "version": version}
+            async with http.put(f"{base}/api/rulesets/smoke", json=put) as response:
+                assert response.status == 200, await response.text()
+            async with http.post(f"{base}/api/profiles/smoke/start", json={}) as response:
+                status = await response.json()
+                assert response.status == 200, status
+            proxy = f"http://127.0.0.1:{status['ports'][0]}"
+            async with http.get(f"{proxy}/ok") as response:
+                assert await response.text() == "upstream"
+            async with http.get(f"{proxy}/fail") as response:
+                assert response.status == 503
+            async with http.post(f"{base}/api/profiles/smoke/stop", json={}) as response:
+                assert response.status == 200
+    finally:
+        ui.terminate()
+        try:
+            await asyncio.wait_for(ui.wait(), 20)
+        except TimeoutError:
+            ui.kill()
+            await ui.wait()
+        await runner.cleanup()
+
+
+def check_cli(data: Path) -> None:
+    def run(*args: str) -> str:
+        return subprocess.run(
+            [sys.executable, "-m", "devtest", *args, "--data", str(data)],
             capture_output=True,
             text=True,
             check=True,
-            timeout=10,
-        )
-        result = json.loads(explained.stdout)
-        assert result["matched_rule"] == "retry"
-        assert result["decision"]["action"] == "passthrough"
+            timeout=30,
+        ).stdout
+
+    run("validate")
+    argv = json.loads(run("command", "smoke", "--json"))
+    assert Path(argv[0]).name == "mitmdump", argv
 
 
-async def admin_command(runtime: Runtime, command: str, *args: str, expected: int = 0) -> dict:
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "fault_engine",
-        command,
-        "--admin-url",
-        runtime.admin_url,
-        *args,
-        env={**os.environ, "FAULT_ADMIN_TOKEN": "wheel-test"},
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        output, error = await asyncio.wait_for(process.communicate(), 10)
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.communicate()
-    assert process.returncode == expected, error.decode()
-    assert error == b"", error.decode()
-    return json.loads(output)
-
-
-async def main() -> None:
-    calls: list[bytes] = []
-    tasks: set[asyncio.Task] = set()
-
-    async def upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        try:
-            calls.append(await reader.readuntil(b"\r\n\r\n"))
-            if calls[-1].startswith(b"hEaD /custom "):
-                writer.write(
-                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
-                    b"Connection: close\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
-                )
-            elif calls[-1].startswith(b"GET /interim "):
-                writer.write(
-                    b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc"
-                )
-            else:
-                writer.write(
-                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
-                    b"Trailer: X-Checksum\r\nConnection: close\r\n\r\n"
-                    b"3\r\nabc\r\n0\r\nX-Checksum: ok\r\n\r\n"
-                )
-            await writer.drain()
-        finally:
-            writer.close()
-            with suppress(OSError):
-                await writer.wait_closed()
-
-    def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        task = asyncio.create_task(upstream(reader, writer))
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-
-    server = await asyncio.start_server(accept, "127.0.0.1", 0)
-    # Keep both reservations open until construction to avoid selecting the same port twice.
-    with ExitStack() as reservations:
-        ports = []
-        for _ in range(2):
-            sock = reservations.enter_context(socket.socket())
-            sock.bind(("127.0.0.1", 0))
-            ports.append(sock.getsockname()[1])
-        config = Config.model_validate(
-            {
-                "services": [
-                    {
-                        "id": "wheel",
-                        "port": ports[0],
-                        "upstream": f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}",
-                    }
-                ],
-                "admin": {"port": ports[1]},
-                "rules": [
-                    {
-                        "id": "mock",
-                        "service": "wheel",
-                        "match": {"path": "/mock"},
-                        "sequence": [{"action": "respond", "status": 201, "body": "wheel"}],
-                    }
-                ],
-            }
-        )
-    runtime = Runtime(config, admin_token="wheel-test")
-    try:
-        await runtime.start()
-        async with ClientSession(timeout=ClientTimeout(total=5)) as client:
-            async with client.get(runtime.url("wheel") + "/mock") as response:
-                assert response.status == 201
-                assert await response.text() == "wheel"
-            assert calls == []
-            async with client.post(
-                runtime.admin_url + "/verify",
-                json={"service": "wheel", "rule": "mock", "count": 1, "statuses": [201]},
-                headers={"Authorization": "Bearer wheel-test"},
-            ) as response:
-                assert response.status == 200
-                verified = await response.json()
-                assert verified["matched"] is True and verified["complete"] is True
-            observed = await admin_command(runtime, "requests", "--service", "wheel")
-            assert [row["status"] for row in observed["requests"]] == [201]
-            verified = await admin_command(
-                runtime,
-                "verify",
-                "--rule",
-                "mock",
-                "--count",
-                "1",
-                "--statuses",
-                "201",
-            )
-            assert verified["matched"] is True and verified["complete"] is True
-            failed = await admin_command(
-                runtime,
-                "verify",
-                "--rule",
-                "mock",
-                "--count",
-                "2",
-                expected=1,
-            )
-            assert failed["matched"] is False and failed["complete"] is True
-            async with client.post(
-                runtime.admin_url + "/reset?rule=missing",
-                json={},
-                headers={"Authorization": "Bearer wheel-test"},
-            ) as response:
-                assert response.status == 400
-                await response.read()
-            assert (await admin_command(runtime, "reset", "--rule", "mock"))["reset"] == 1
-            checkpoint = (await admin_command(runtime, "journal-clear"))["checkpoint"]
-            await admin_command(runtime, "verify", "--after", checkpoint, "--count", "0")
-            reader, writer = await asyncio.open_connection("127.0.0.1", ports[0])
-            try:
-                writer.write(
-                    b"POST /upload HTTP/1.1\r\nHost: wheel\r\nTransfer-Encoding: chunked\r\n"
-                    b"Trailer: X-Checksum\r\n\r\n3\r\nabc\r\n0\r\nX-Checksum: ok\r\n\r\n"
-                )
-                await writer.drain()
-                assert await asyncio.wait_for(reader.read(), 3) == b""
-                assert calls == []
-            finally:
-                writer.close()
-                with suppress(OSError):
-                    await writer.wait_closed()
-            async with client.get(runtime.url("wheel") + "/trailers") as response:
-                assert response.status == 502
-                await response.read()
-            assert len(calls) == 1
-            reader, writer = await asyncio.open_connection("127.0.0.1", ports[0])
-            try:
-                writer.write(b"hEaD /custom HTTP/1.1\r\nHost: wheel\r\nConnection: close\r\n\r\n")
-                await writer.drain()
-                wire = await asyncio.wait_for(reader.read(), 3)
-                headers, body = wire.split(b"\r\n\r\n", 1)
-                assert headers.startswith(b"HTTP/1.1 200")
-                assert b"content-length: 3" in headers.lower()
-                assert b"transfer-encoding" not in headers.lower()
-                assert body == b"abc"
-                assert len(calls) == 2 and calls[-1].startswith(b"hEaD /custom ")
-            finally:
-                writer.close()
-                with suppress(OSError):
-                    await writer.wait_closed()
-            checkpoint = runtime.journal.checkpoint
-            async with client.get(runtime.url("wheel") + "/interim") as response:
-                assert response.status == 200
-                assert await response.read() == b"abc"
-            assert len(calls) == 3
-            assert runtime.journal.verify(after=checkpoint, count=1, statuses=[200])["matched"]
-    finally:
-        await runtime.close()
-        server.close()
-        await server.wait_closed()
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-    print(
-        "Installed wheel: schema, init/validate/explain, admin requests/verify/reset/clear, "
-        "HTTP response, custom method framing, interim response, reset query rejection, "
-        "request/response trailer checks passed"
-    )
+def main() -> None:
+    check_installation()
+    with TemporaryDirectory() as directory:
+        data = Path(directory)
+        asyncio.run(check_ui(data))
+        check_cli(data)
+    print("wheel smoke passed")
 
 
 if __name__ == "__main__":
-    check_installation()
-    asyncio.run(main())
+    main()

@@ -15,7 +15,7 @@ from devtest.loader import DataDir
 from devtest.plan import compile_plan
 
 ROOT = Path(__file__).resolve().parent.parent
-EXAMPLE = ROOT / "examples" / "scenarios.yaml"
+EXAMPLE = ROOT / "tests" / "fixtures" / "scenarios.yaml"  # the v1 example catalogue
 
 
 def run(*args: str | Path, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:

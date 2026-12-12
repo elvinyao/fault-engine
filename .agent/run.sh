@@ -5,11 +5,11 @@ usage() {
   printf '%s\n' \
     'Usage: bash .agent/run.sh [--publish] <command> [args...]' \
     'Run project commands in Docker with Python 3.12.' \
-    '  --publish  Bind localhost ports 18080, 18081, and 19090 for the demo.' \
+    '  --publish  Bind localhost port 8000 (UI) and 18000-18099 (proxy ports).' \
     'Examples:' \
     '  bash .agent/run.sh uv sync --locked' \
     '  bash .agent/run.sh bash .agent/check.sh' \
-    '  bash .agent/run.sh --publish uv run python examples/demo.py'
+    '  bash .agent/run.sh --publish uv run devtest ui --data data --host 0.0.0.0 --listen-host 0.0.0.0'
 }
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
@@ -19,7 +19,7 @@ fi
 PORTS=()
 if [[ "${1:-}" == "--publish" ]]; then
   shift
-  PORTS=(-p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 -p 127.0.0.1:19090:9090)
+  PORTS=(-p 127.0.0.1:8000:8000 -p 127.0.0.1:18000-18099:18000-18099)
 fi
 if [[ $# -eq 0 ]]; then
   usage >&2

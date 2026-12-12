@@ -3,7 +3,7 @@ import copy
 import pytest
 from pydantic import ValidationError
 
-from fault_engine.config import Config, Respond, load_config
+from devtest.v1.config import Config, Respond, load_config
 
 
 def config_data():

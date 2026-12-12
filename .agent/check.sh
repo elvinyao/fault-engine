@@ -6,6 +6,6 @@ uv sync --locked
 uv run ruff format --check .
 uv run ruff check .
 uv run ty check
-uv run pytest --cov=fault_engine --cov=devtest --cov-report=term-missing
+uv run pytest --cov=devtest --cov-report=term-missing
 uv build
 bash .agent/check-wheel.sh

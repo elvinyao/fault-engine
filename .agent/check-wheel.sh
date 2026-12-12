@@ -11,7 +11,7 @@ uv export --locked --no-dev --no-emit-project --no-hashes --quiet \
 uv venv --quiet --python /usr/local/bin/python "$WHEEL_CHECK_ROOT/venv"
 uv pip install --quiet --offline --python "$WHEEL_CHECK_ROOT/venv/bin/python" \
   --constraint "$WHEEL_CHECK_ROOT/requirements.txt" \
-  "$PROJECT_ROOT/dist/fault_engine-${PROJECT_VERSION}-py3-none-any.whl"
+  "$PROJECT_ROOT/dist/mitmdump_devtest-${PROJECT_VERSION}-py3-none-any.whl"
 # Running outside the checkout ensures imports come from the installed wheel.
 cd "$WHEEL_CHECK_ROOT"
 "$WHEEL_CHECK_ROOT/venv/bin/python" "$PROJECT_ROOT/.agent/wheel_smoke.py"

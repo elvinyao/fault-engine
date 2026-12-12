@@ -1,4 +1,4 @@
-"""Validated, versioned scenario configuration. No network I/O."""
+"""Version 1 scenario configuration, read only by `devtest migrate`. No network I/O."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from pydantic import (
     model_validator,
 )
 
-from fault_engine.matching import REGEX_LENGTH_LIMIT, compile_path_pattern
+from devtest.v1.matching import REGEX_LENGTH_LIMIT, compile_path_pattern
 
 TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
 IDENTIFIER = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"

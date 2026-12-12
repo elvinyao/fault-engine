@@ -19,10 +19,10 @@ from pydantic import ValidationError
 from devtest.loader import SnippetLibrary, parse_profile, parse_ruleset
 from devtest.model import PROXY_PORTS
 from devtest.plan import compile_plan
+from devtest.v1.config import Config
+from devtest.v1.config import Rule as V1Rule
+from devtest.v1.matching import compile_path_pattern
 from devtest.yamlio import ConfigError, Document, dump
-from fault_engine.config import Config
-from fault_engine.config import Rule as V1Rule
-from fault_engine.matching import compile_path_pattern
 
 AFTER = {"respond_after", "reset_after", "disconnect_after"}
 REQUEST_ONLY = {"respond", "delay_before", "timeout", "reset", "disconnect"}

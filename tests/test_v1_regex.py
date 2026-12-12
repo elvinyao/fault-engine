@@ -1,12 +1,14 @@
+"""Path patterns in version 1 files, which `devtest migrate` reads."""
+
 import subprocess
 import sys
 
 import pytest
 from pydantic import ValidationError
 
-from fault_engine.cli import main
-from fault_engine.config import Match
-from fault_engine.matching import REGEX_LENGTH_LIMIT, compile_path_pattern
+from devtest.cli import main
+from devtest.v1.config import Match
+from devtest.v1.matching import REGEX_LENGTH_LIMIT, compile_path_pattern
 
 
 @pytest.mark.parametrize(
@@ -43,20 +45,15 @@ def test_regex_compilation_length_is_bounded():
         compile_path_pattern("a" * (REGEX_LENGTH_LIMIT + 1))
 
 
-def test_nested_repetition_does_not_block_request_matching():
+def test_nested_repetition_does_not_backtrack():
     # A subprocess timeout makes this fail safely if backtracking is reintroduced.
     result = subprocess.run(
         [
             sys.executable,
             "-c",
-            "from fault_engine.config import Config; from fault_engine.engine import Engine; "
-            "config=Config.model_validate({"
-            "'services':[{'id':'s','port':8080,'upstream':'http://localhost:9000'}],"
-            "'rules':[{'id':'r','service':'s','match':{'path_regex':'/(a+)+$'},"
-            "'sequence':[{'action':'passthrough'}]}]}); "
-            "engine=Engine(config); "
-            "assert engine.decide('s','GET','/'+'a'*10000+'!',{},[]) is None; "
-            "assert engine.snapshot()==[]; print('completed')",
+            "from devtest.v1.matching import compile_path_pattern; "
+            "assert compile_path_pattern('/(a+)+$').fullmatch('/' + 'a' * 10000 + '!') is False; "
+            "print('completed')",
         ],
         capture_output=True,
         text=True,
@@ -66,14 +63,14 @@ def test_nested_repetition_does_not_block_request_matching():
     assert result.stdout.strip() == "completed"
 
 
-def test_cli_regex_errors_do_not_echo_pattern(tmp_path, capsys):
+def test_migrate_regex_errors_do_not_echo_pattern(tmp_path, capsys):
     config = tmp_path / "scenario.yaml"
     config.write_text(
         "services:\n- id: s\n  port: 8080\n  upstream: http://localhost\n"
         "rules:\n- id: r\n  service: s\n  match:\n    path_regex: '/(?=secret)'\n"
         "  sequence:\n  - action: passthrough\n"
     )
-    assert main(["validate", str(config)]) == 2
+    assert main(["migrate", str(config), "--data", str(tmp_path), "--dry-run"]) == 2
     error = capsys.readouterr().err
     assert "unsupported path_regex" in error
     assert "secret" not in error

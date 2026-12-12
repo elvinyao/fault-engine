@@ -1,11 +1,10 @@
 [project]
-name = "fault-engine"
+name = "mitmdump-devtest"
 version = "0.1.0"
-description = "Deterministic mitmproxy reverse-proxy fault scenarios"
+description = "Composable fault injection for mitmdump, with a web UI"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "mitmproxy==12.2.3",
-    "h11==0.16.0",
     "pydantic>=2.11,<3",
     "pydantic-core>=2.33,<3",
     "PyYAML>=6,<7",
@@ -13,7 +12,6 @@ dependencies = [
 ]
 
 [project.scripts]
-fault-engine = "fault_engine.cli:main"
 devtest = "devtest.cli:main"
 
 [build-system]
@@ -21,7 +19,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=1", "httpx>=0.28", "ruff", "ty", "pytest-cov"]
+dev = ["pytest>=8", "pytest-asyncio>=1", "ruff", "ty", "pytest-cov"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -45,12 +43,12 @@ select = ["E", "F", "I", "UP", "B", "ASYNC"]
 python-version = "3.12"
 
 [tool.ty.src]
-include = ["src", "tests", "examples"]
+include = ["src", "tests"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/fault_engine", "src/devtest"]
+packages = ["src/devtest"]
 
 [tool.coverage.run]
-source = ["fault_engine", "devtest"]
+source = ["devtest"]
 branch = true
 patch = ["subprocess"]

@@ -304,7 +304,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_migrate(args: argparse.Namespace) -> int:
     from devtest.migrate import migrate, v1_location
-    from fault_engine.config import load_config
+    from devtest.v1.config import load_config
 
     source = Path(args.config)
     name = args.name or source.stem
