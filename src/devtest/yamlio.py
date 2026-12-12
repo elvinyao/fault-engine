@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -38,6 +39,9 @@ class ConfigError(Exception):
         super().__init__("\n".join(str(p) for p in self.problems))
 
 
+OWN_PROBLEMS = frozenset({"duplicate key", "mapping keys must be strings"})
+
+
 class _Loader(yaml.SafeLoader):
     """Reject duplicate keys instead of silently replacing earlier ones."""
 
@@ -60,6 +64,17 @@ def _mapping(loader: _Loader, node: yaml.MappingNode) -> dict:
 
 
 _Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
+
+# YAML 1.2 booleans only: ``on``, ``off``, ``yes`` and ``no`` stay strings, so keys such as
+# ``cycle: {on: 10s, off: 20s}`` and header values such as ``no`` read as written.
+_BOOL = "tag:yaml.org,2002:bool"
+_Loader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != _BOOL]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_Loader.add_implicit_resolver(
+    _BOOL, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
 
 
 MAX_NODES = 200_000
@@ -99,8 +114,8 @@ class Document:
         except yaml.YAMLError as exc:
             mark = getattr(exc, "problem_mark", None)
             line = mark.line + 1 if mark is not None else None
-            if isinstance(exc, yaml.constructor.ConstructorError) and "duplicate" not in str(
-                exc.problem
+            if isinstance(exc, yaml.constructor.ConstructorError) and (
+                exc.problem not in OWN_PROBLEMS
             ):
                 problem = "unsupported YAML value or tag"
             else:

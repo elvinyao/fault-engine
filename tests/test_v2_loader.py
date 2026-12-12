@@ -378,3 +378,22 @@ def test_unsupported_yaml_tag_is_not_echoed():
     with pytest.raises(ConfigError) as err:
         Document("a: !secret-value-here x\n", "x.yaml")
     assert "secret" not in str(err.value.problems[0].message)
+
+
+def test_yaml_12_booleans():
+    doc = Document("a: {on: 1, off: 2}\nb: [yes, no, true, False]\n", "x.yaml")
+    assert doc.data == {"a": {"on": 1, "off": 2}, "b": ["yes", "no", True, False]}
+    with pytest.raises(ConfigError, match="mapping keys must be strings"):
+        Document("1: a\n", "x.yaml")
+
+
+def test_yaml_11_boolean_words_are_not_booleans_for_enabled():
+    with pytest.raises(Exception, match="enabled"):
+        parse_ruleset(
+            Document(
+                "version: 2\nrules:\n  - id: r\n    enabled: yes\n"
+                "    sequence: [{action: passthrough}]\n",
+                "rules/t.yaml",
+            ),
+            SnippetLibrary(),
+        )

@@ -169,6 +169,8 @@ rules:
 
 组合优先级：window 不在生效期 → 透传；否则看 start_at → every_nth → probability → 取序列步骤。
 
+所有匹配的启用规则都计数；只有通过全部条件（被触发）的那次才推进序列。抽样未选中的那次按透传处理，不消耗序列步骤（v1 的 flaky 规则在抽样未中时也会推进，迁移后的行为会有差别）。
+
 ## 6. 动作目录
 
 修饰类（可叠加）和终结类（取第一个）：
@@ -189,6 +191,8 @@ rules:
 | disconnect | 终结 | 两者 | `mode: reset`（真实 RST，默认）/ `close`（普通断开），见 §11.1 |
 
 `respond` 在请求阶段是不访问上游的假响应；在响应阶段是上游执行后替换（对应现有 `respond_after`）。
+
+多条规则同时命中时，修饰按规则顺序叠加，终结取第一个。终结为 `timeout` / `disconnect` 时没有响应，响应类修饰全部不生效；为 `redirect` 时保留响应头和 delay_after，但改响应体的修饰（patch_json、slow_body、truncate、malform）不生效；为 `respond` 时全部生效。slow_body、truncate、malform 各只取第一个。未生效的修饰会写进日志和 explain 结果。
 
 ### 预设片段（首版随镜像提供）
 
