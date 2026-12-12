@@ -74,6 +74,7 @@ class Status:
 class _Running:
     process: asyncio.subprocess.Process
     status: Status
+    profile: Profile | None = None  # as started: ports and mitmdump arguments are fixed
     waiter: asyncio.Task | None = None
     stopping: bool = False
 
@@ -197,6 +198,20 @@ class ProcessManager:
             return self._running[name].status
         return self._last.get(name) or Status(name)
 
+    def launched(self, name: str) -> Profile | None:
+        """The profile a running or starting process was started with."""
+        entry = self._running.get(name)
+        return entry.profile if entry else None
+
+    def busy(self, name: str) -> bool:
+        """Running, or in the middle of a start or stop."""
+        return name in self._running or self._lock(name).locked()
+
+    def forget(self, name: str) -> None:
+        """Drop the last status of a profile that is gone and not running."""
+        if not self.busy(name):
+            self._last.pop(name, None)
+
     def statuses(self) -> list[Status]:
         """Every profile in the data folder, plus any still running after its file went."""
         names = set(self._running) | set(self._last)
@@ -267,7 +282,7 @@ class ProcessManager:
                 start_new_session=True,  # signals to the UI never reach mitmdump
             )
         status = Status(name, "starting", process.pid, ports=ports, started_at=time.time())
-        entry = _Running(process, status)
+        entry = _Running(process, status, profile)
         try:
             self._running[name] = entry
             self._write_pid(name, process.pid, control)

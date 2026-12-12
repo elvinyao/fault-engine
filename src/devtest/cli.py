@@ -367,6 +367,35 @@ def cmd_command(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- ui
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    import tempfile
+
+    from devtest.ui.app import Settings, run
+
+    if not 1 <= args.port <= 65535:
+        raise UsageError("--port must be from 1 to 65535")
+    if args.run_dir is None:
+        run_dir = Path(tempfile.mkdtemp(prefix="devtest-run-"))  # private, 0700
+    else:
+        run_dir = args.run_dir
+        run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        st = run_dir.lstat()
+        # pid files and control sockets live here: nobody else may write to it.
+        if run_dir.is_symlink() or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            raise UsageError(f"--run-dir {run_dir}: use a folder only you can write to")
+    settings = Settings(
+        data=args.data,
+        run_dir=run_dir,
+        listen_host=args.listen_host,
+        allowed_hosts=tuple(args.allow_host),
+    )
+    run(settings, args.host, args.port)
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -446,6 +475,25 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--addon", help="fault add-on script (default: the packaged one)")
     command.add_argument("--json", action="store_true", help="print the argv as JSON")
     command.set_defaults(run=cmd_command)
+
+    ui = sub.add_parser("ui", parents=[data], help="Run the web UI that manages mitmdump")
+    ui.add_argument("--host", default="127.0.0.1", help="address the UI listens on")
+    ui.add_argument("--port", type=int, default=8000)
+    ui.add_argument(
+        "--run-dir", type=Path, help="pid files and control sockets (default: a temp dir)"
+    )
+    ui.add_argument(
+        "--listen-host",
+        default="127.0.0.1",
+        help="address the proxy ports listen on (default 127.0.0.1; 0.0.0.0 in a container)",
+    )
+    ui.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        help="another host name the UI answers to (default: localhost names only)",
+    )
+    ui.set_defaults(run=cmd_ui)
     return root
 
 
