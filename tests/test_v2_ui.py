@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -291,6 +292,68 @@ async def test_scripts_are_read_only_and_listed_by_id(ui):
 
 
 # ---------------------------------------------------------------- processes
+
+
+async def test_browser_demo_sends_only_synthetic_requests_and_verifies_a_round(ui):
+    await ui.call("POST", "/api/demo/send", status=409)
+    await ui.call("POST", "/api/demo/start", {"origin": "http://localhost"}, status=400)
+    assert await ui.call("POST", "/api/demo/start") == {"name": "devtest-demo"}
+    await ui.call("POST", "/api/demo/send", {"url": "/private"}, status=400)
+    assert await ui.call("POST", "/api/demo/send") == {"status": 200}
+    profile = "devtest-demo"
+    path = "/demo/orders"
+    baseline = (await ui.call("GET", f"/api/requests?profile={profile}"))[0]
+    assert json.loads(baseline["resp_body"]) == {
+        "demo": True,
+        "orders": [{"id": "demo-001", "status": "ready"}],
+    }
+    ruleset = f"/api/rulesets/{profile}"
+    rules = {
+        "version": 2,
+        "rules": [
+            {
+                "id": "retry-1",
+                "match": {"methods": ["GET"], "path_regex": path},
+                "sequence": [{"action": "respond", "status": 503, "repeat": 2}],
+                "after_sequence": "passthrough",
+            }
+        ],
+    }
+    version = (await ui.call("GET", ruleset))["version"]
+    await ui.call("PUT", ruleset, {"data": rules, "version": version})
+    await ui.call("POST", f"/api/profiles/{profile}/reset", {"rule": "retry-1", "scope": "global"})
+    since = datetime.now(UTC).isoformat()
+    assert [(await ui.call("POST", "/api/demo/send"))["status"] for _ in range(3)] == [
+        503,
+        503,
+        200,
+    ]
+    result = await ui.call(
+        "POST",
+        "/api/verify",
+        {
+            "profile": profile,
+            "path": path,
+            "method": "GET",
+            "since": since,
+            "statuses": "503,503,200",
+        },
+    )
+    assert result["matched"] is True
+    await ui.call("POST", f"/api/profiles/{profile}/stop")
+    await ui.call("POST", "/api/demo/send", status=409)
+
+
+async def test_browser_demo_refuses_a_repurposed_profile(ui):
+    await ui.call(
+        "POST",
+        "/api/profiles",
+        {"name": "devtest-demo", "template": "reverse-single", "origins": ["http://127.0.0.1:9"]},
+        status=201,
+    )
+    await ui.call("POST", "/api/demo/start", status=409)
+    await ui.call("POST", "/api/profiles/devtest-demo/start")
+    await ui.call("POST", "/api/demo/send", status=409)
 
 
 async def test_start_requests_state_reload_verify_logs_and_stop(ui):

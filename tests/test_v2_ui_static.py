@@ -35,7 +35,7 @@ async def test_index_loads_the_script_and_style(client):
     html = await response.text()
     assert 'src="/static/app.js"' in html and 'type="module"' in html
     assert 'href="/static/app.css"' in html
-    for element in ('id="nav"', 'id="main"', 'id="notice"'):
+    for element in ('id="workspace"', 'id="nav"', 'id="main"', 'id="notice"'):
         assert element in html
     assert "default-src 'self'" in response.headers["Content-Security-Policy"]
 

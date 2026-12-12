@@ -34,6 +34,10 @@ export function pathKey(path) {
   return path.map(String).join(".");
 }
 
+export function escapePath(path) {
+  return path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 // The longest prefix of ``path`` that ``known`` holds: where to show a problem.
 export function closestPath(path, known) {
   for (let n = path.length; n >= 0; n--) {

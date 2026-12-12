@@ -189,22 +189,25 @@ async function open(hash) {
   assert.deepEqual(failures, []);
 }
 
-test("the navigation lists the seven pages and marks the current one", async () => {
+test("navigation prioritizes requests and configuration and keeps advanced pages accessible", async () => {
   const links = env.byId.nav.querySelectorAll("a");
-  assert.deepEqual(links.map((a) => a.textContent), ["配置", "规则", "片段库", "脚本", "请求", "验收", "日志"]);
+  assert.deepEqual(links.map((a) => a.textContent), ["请求", "配置", "规则", "片段库", "脚本", "验收", "日志"]);
   await open("#/rules");
   assert.equal(env.byId.nav.querySelector("a.active").textContent, "规则");
+  assert.equal(env.byId.nav.querySelector("details").open, true);
 });
 
-test("profiles: a row per profile, details, save, stop and a failed start", async () => {
+test("profiles: selected row, connection, details, save, stop and a failed start", async () => {
   await open("#/profiles");
   const row = main().querySelector(".row-head");
   assert.match(row.textContent, /a/);
-  assert.match(row.textContent, /18001/);
+  assert.match(main().querySelector(".connection").textContent, /18001/);
   assert.ok(row.querySelector(".dot.ok"));
+  assert.match(main().querySelector(".connection .command").textContent, /curl -i http:\/\/127\.0\.0\.1:18001/);
+  assert.ok(!main().textContent.includes("null"));
   row.click();
   await settle();
-  assert.match(main().querySelector(".command").textContent, /mitmdump --mode/);
+  assert.match(main().querySelector(".connection details .command").textContent, /mitmdump --mode/);
   const area = main().querySelector("textarea.yaml");
   change(area, "name: a\nmodes: []\n", "input");
   byText("button", "保存").click();
@@ -213,10 +216,10 @@ test("profiles: a row per profile, details, save, stop and a failed start", asyn
   assert.deepEqual(put.body, { text: "name: a\nmodes: []\n", version: "v1" });
   assert.ok(main().querySelector(".warn-text"), "restart icon after a change that needs one");
 
-  main().querySelector("button.icon.stop").click();
+  byText("button", "停止").click();
   await settle();
   assert.ok(env.calls.some((c) => c.url === "/api/profiles/a/stop"));
-  main().querySelector("button.icon.start").click();
+  byText("button", "启动").click();
   await settle();
   assert.match(main().querySelector(".error-box").textContent, /Address already in use/);
   profileState = "running";
@@ -235,11 +238,40 @@ test("profiles: create from a template", async () => {
   await settle();
   const form = main().querySelector("form.create");
   change(form.querySelector("input"), "b");
+  for (const origin of ["", "https://api.example.com", "https://real.test/path"]) {
+    const start = env.calls.length;
+    change(form.querySelector("textarea"), origin);
+    form.dispatchEvent(new Event("submit"));
+    await settle();
+    assert.equal(env.calls.length, start, "invalid origin must not be submitted");
+  }
   change(form.querySelector("textarea"), "http://127.0.0.1:9000\n");
   form.dispatchEvent(new Event("submit"));
   await settle();
   const post = env.calls.findLast((c) => c.method === "POST" && c.url === "/api/profiles");
   assert.deepEqual(post.body, { template: "reverse-single", name: "b", origins: ["http://127.0.0.1:9000"] });
+});
+
+test("workspace keeps a selected profile in browser storage and scopes the journal", async () => {
+  const first = answer("GET", "/api/profiles")[1][0];
+  const second = { ...first, name: "b", rulesets: [] };
+  answerOverride = (method, url) => url === "/api/profiles" ? [200, [first, second]] : answer(method, url);
+  try {
+    await open("#/profiles");
+    const picker = () => env.byId.workspace.querySelector("select");
+    change(picker(), "b");
+    await settle();
+    assert.equal(JSON.parse(env.window.localStorage.getItem("devtest.profile")), "b");
+    assert.equal(all(".row-head").length, 1);
+    assert.match(all(".row-head")[0].textContent, /b/);
+    await open("#/requests");
+    assert.equal(picker().value, "b");
+    assert.ok(env.calls.some(({ url }) => url === "/api/requests?limit=200&profile=b"));
+    change(picker(), "a");
+    await settle();
+  } finally {
+    answerOverride = null;
+  }
 });
 
 test("rules: form view shows match and sequence, edits and saves data", async () => {
@@ -310,6 +342,18 @@ test("rules: a problem marks its field and steps reorder by drag", async () => {
   assert.equal(all(".card")[0].querySelector(".step strong").textContent, "action/slow-3s");
 });
 
+test("rules: clicking a snippet inserts it, and movement buttons reorder it", async () => {
+  await open("#/rules");
+  main().querySelector(".palette .chip.action").click();
+  byText("button", "添加片段").click();
+  const steps = () => all(".card")[0].querySelectorAll(".step strong").map((el) => el.textContent);
+  assert.equal(steps().at(-1), "action/slow-3s");
+  all(".card")[0].querySelectorAll('[data-move="up"]')[1].click();
+  assert.match(steps()[0], /delay_before/);
+  all(".card")[0].querySelectorAll('[data-move="down"]')[0].click();
+  assert.equal(steps()[0], "respond");
+});
+
 test("rules: YAML view goes through the server's check", async () => {
   await open("#/rules");
   main().querySelector(".side li").click();
@@ -367,16 +411,16 @@ test("requests: table, live rows, filters, pause and counters", async () => {
   main().querySelector('input[placeholder="状态"]').value = "5xx";
   main().querySelector('input[placeholder="状态"]').dispatchEvent(new Event("change"));
   await settle();
-  assert.equal(env.calls.findLast((c) => c.url.startsWith("/api/requests")).url, "/api/requests?limit=200&status=5xx");
+  assert.equal(env.calls.findLast((c) => c.url.startsWith("/api/requests")).url, "/api/requests?limit=200&profile=a&status=5xx");
   events.emit("request", JSON.stringify({ ...ENTRY, id: "e3", status: 200 }));
   await batch();
   assert.equal(rows().length, 1, "a live row that does not match the filter is left out");
-  byText("button", "⏸").click();
+  byText("button", "暂停接收").click();
   events.emit("request", JSON.stringify({ ...ENTRY, id: "e4" }));
   await batch();
   assert.equal(rows().length, 1);
-  assert.ok(byText("button", "▶ 1"));
-  byText("button", "▶ 1").click();
+  assert.ok(byText("button", "继续接收（1）"));
+  byText("button", "继续接收（1）").click();
   await batch();
   assert.equal(rows().length, 2);
 
@@ -654,6 +698,100 @@ test("profiles: a file that fails to load is not asked for again on every status
     events.emit("status", JSON.stringify({ ...STATUS, state: "running" }));
     await settle();
     assert.equal(env.calls.slice(start).filter((c) => c.method === "GET" && c.url === "/api/profiles/a").length, 1);
+  } finally {
+    answerOverride = null;
+  }
+});
+
+test("requests: create a retry scene and verify all matching statuses in this round", async () => {
+  const old = { ...ENTRY, url: "http://127.0.0.1:18001/v1/x.2?debug=1" };
+  recentEntries = [old];
+  try {
+    await open("#/requests");
+    assert.equal(byText("button", "发送测试请求"), undefined, "only synthetic demo can send");
+    byText("button", "从请求创建规则").click();
+    const form = main().querySelector("form.recipe");
+    assert.equal(form.querySelector('input[name="path"]').value, "/v1/x.2");
+    assert.equal(form.querySelector('input[name="method"]').value, "POST");
+    change(form.querySelector('input[name="times"]'), "1");
+    change(form.querySelector('input[name="status"]'), "429");
+    form.dispatchEvent(new Event("submit"));
+    await settle();
+    const rules = env.calls.findLast((c) => c.method === "PUT").body.data.rules;
+    assert.deepEqual(rules.at(-1), {
+      id: "retry-1", match: { methods: ["POST"], path_regex: "/v1/x\\.2" },
+      sequence: [{ action: "respond", status: 429, repeat: 1 }], after_sequence: "passthrough",
+    });
+    assert.match(main().querySelector(".next-request").textContent, /下一次请求将返回 429/);
+    const [events] = FakeEventSource.open("/api/events");
+    const entry = (id, more) => JSON.stringify({ ...old, id, ts: new Date().toISOString(), ...more });
+    events.emit("request", entry("one", { rule: "retry-1", status: 429 }));
+    events.emit("request", entry("other", { method: "GET", status: 404 }));
+    events.emit("request", entry("two", { rule: null, status: 200 }));
+    await batch();
+    assert.equal(all("table.requests tbody tr").length, 2);
+    assert.match(main().querySelector(".run-grid").textContent, /预期429 → 200实际429 → 200/);
+    assert.equal(all(".round-steps .run-pass").length, 2);
+    byText("button", "验收本轮").click();
+    await settle();
+    const payload = env.calls.findLast((c) => c.url === "/api/verify").body;
+    assert.deepEqual(payload, { profile: "a", path: "/v1/x.2", method: "POST", since: payload.since, count: 2, statuses: "429,200" });
+    assert.ok(Date.parse(payload.since) > Date.parse(old.ts));
+    await open("#/verify?run=1");
+    for (const [name, value] of [["path", "/v1/x.2"], ["since", payload.since], ["method", "POST"], ["rule", ""]]) {
+      assert.equal(main().querySelector(`input[name="${name}"]`).value, value);
+    }
+    await open("#/requests");
+    byText("button", "重测").click();
+    await settle();
+    assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, { rule: "retry-1", scope: "global" });
+    assert.equal(all("table.requests tbody tr").length, 0);
+  } finally {
+    recentEntries = [ENTRY];
+  }
+});
+
+test("demo: sends only the fixed synthetic request and reuses its demo rule", async () => {
+  const name = "devtest-demo";
+  const first = answer("GET", "/api/profiles")[1][0];
+  const demo = { ...first, name, rulesets: [name, "main"] };
+  const path = "/demo/orders";
+  answerOverride = (method, url) => {
+    if (url === "/api/profiles") return [200, [first, demo]];
+    if (url === "/api/demo/start") return [200, { name }];
+    if (url === "/api/demo/send") return [200, { status: 200 }];
+    if (url === `/api/rulesets/${name}` && method === "GET") {
+      return [200, { version: "v", data: { version: 2, rules: [{ id: "retry-1" }] } }];
+    }
+    if (url === `/api/rulesets/${name}`) return [200, { reloaded: [{ profile: name, ok: true }] }];
+    if (url.startsWith(`/api/profiles/${name}/`)) return [200, { counters: [], removed: 0 }];
+    if (url.startsWith("/api/requests?") && url.includes(`profile=${name}`)) {
+      return [200, [{ ...ENTRY, profile: name, method: "GET", url: `http://127.0.0.1:8000${path}` }]];
+    }
+    return answer(method, url);
+  };
+  try {
+    await open("#/requests");
+    const launch = main().querySelector(".run-advanced button");
+    assert.equal(launch.textContent, "体验本地演示");
+    assert.ok(launch);
+    launch.click();
+    await settle();
+    byText("button", "发送测试请求").click();
+    await settle();
+    assert.deepEqual(env.calls.findLast((c) => c.url === "/api/demo/send").body, {});
+    byText("button", "从请求创建规则").click();
+    const form = main().querySelector("form.recipe");
+    assert.equal(form.querySelector('input[name="path"]').value, path);
+    assert.equal(form.querySelector('input[name="path"]').getAttribute("readonly"), "");
+    assert.equal(form.querySelectorAll("select option").length, 1);
+    form.dispatchEvent(new Event("submit"));
+    await settle();
+    assert.equal(env.calls.findLast((c) => c.method === "PUT").body.data.rules.length, 1);
+    assert.match(main().querySelector(".run-summary").textContent, /演示数据 · 不代表应用验证/);
+    assert.match(main().querySelector(".run-summary").textContent, /等待模拟订单请求/);
+    change(env.byId.workspace.querySelector("select"), "a");
+    await settle();
   } finally {
     answerOverride = null;
   }

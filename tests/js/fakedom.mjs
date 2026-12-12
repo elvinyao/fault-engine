@@ -283,6 +283,7 @@ export function install({ respond }) {
   const body = new Element("body");
   const byId = {};
   for (const [tag, id] of [
+    ["header", "workspace"],
     ["nav", "nav"],
     ["main", "main"],
     ["div", "notice"],
@@ -300,6 +301,8 @@ export function install({ respond }) {
     querySelector: (s) => body.querySelector(s),
   };
   const window = new Element("window");
+  const stored = new Map();
+  window.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, String(value)) };
   const location = { hash: "" };
   const calls = [];
   globalThis.document = document;

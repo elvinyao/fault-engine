@@ -31,7 +31,7 @@ from aiohttp import web
 from devtest import reqlog, verify, yamlio
 from devtest.launch import addon_script, mitmdump_argv, shell_line
 from devtest.loader import SNIPPET_KINDS, DataDir, builtin_snippets
-from devtest.model import NAME
+from devtest.model import NAME, Profile, ReverseMode
 from devtest.procman import ProcessError, ProcessManager
 from devtest.templates import TEMPLATES, create_profile, load_template, templates_dir
 from devtest.ui.store import Conflict, Invalid, NotFound, Store, problem_json, version_of
@@ -50,6 +50,8 @@ LOG_WINDOW = 256 * 1024
 MAX_MATCHES = 1000
 REQUEST_SCAN = 8 * 1024 * 1024
 LIVE_LOGS = frozenset({reqlog.REQUESTS_FILE, reqlog.MITMDUMP_FILE, "mitmdump.out"})
+DEMO_NAME = "devtest-demo"
+DEMO_PATH = "/demo/orders"
 
 
 @dataclass
@@ -358,6 +360,60 @@ async def profile_reset(request: web.Request) -> web.Response:
     body = await _body(request, {"rule", "scope"})
     payload = {k: _optional_str(body, k) for k in ("rule", "scope") if body.get(k) is not None}
     return await _control(request, name, "POST", "/reset", payload)
+
+
+def _demo_origin(request: web.Request) -> str:
+    listener = request.transport.get_extra_info("sockname") if request.transport else None
+    if not isinstance(listener, tuple) or len(listener) < 2:
+        raise BadRequest("demo requires a TCP UI listener")
+    host, port = listener[:2]
+    return f"http://{'[::1]' if ':' in host else '127.0.0.1'}:{port}"
+
+
+def _demo_mode(profile: Profile | None, origin: str) -> ReverseMode:
+    if profile and len(profile.modes) == 1 and not profile.mitmdump_args:
+        mode = profile.modes[0]
+        if isinstance(mode, ReverseMode) and mode.reverse == origin:
+            return mode
+    raise Conflict("demo profile must use only the built-in demo upstream")
+
+
+async def start_demo(request: web.Request) -> web.Response:
+    await _body(request, set())
+    data, procs = request.app[KEY_DATA], request.app[KEY_PROCS]
+    origin = _demo_origin(request)
+    try:
+        create_profile(data, "reverse-single", DEMO_NAME, origins=[origin])
+    except FileExistsError:
+        pass
+    _demo_mode(data.load_profile(DEMO_NAME), origin)
+    if procs.status(DEMO_NAME).state != "running":
+        await procs.start(DEMO_NAME)
+    _demo_mode(procs.launched(DEMO_NAME), origin)
+    return _json({"name": DEMO_NAME})
+
+
+async def send_demo_request(request: web.Request) -> web.Response:
+    await _body(request, set())
+    procs = request.app[KEY_PROCS]
+    if procs.status(DEMO_NAME).state != "running":
+        raise Conflict("demo profile is not running")
+    mode = _demo_mode(procs.launched(DEMO_NAME), _demo_origin(request))
+    try:
+        timeout = aiohttp.ClientTimeout(total=5)
+        async with aiohttp.ClientSession(
+            timeout=timeout, cookie_jar=aiohttp.DummyCookieJar()
+        ) as client:
+            async with client.get(
+                f"http://127.0.0.1:{mode.port}{DEMO_PATH}", allow_redirects=False
+            ) as response:
+                return _json({"status": response.status})
+    except (aiohttp.ClientError, OSError, TimeoutError):
+        return _error(502, "demo proxy did not return a response")
+
+
+async def demo_orders(_: web.Request) -> web.Response:
+    return _json({"demo": True, "orders": [{"id": "demo-001", "status": "ready"}]})
 
 
 async def list_templates(_: web.Request) -> web.Response:
@@ -907,6 +963,9 @@ def create_app(settings: Settings, procs: ProcessManager | None = None) -> web.A
 
     r = app.router
     r.add_get("/", index)
+    r.add_get(DEMO_PATH, demo_orders, allow_head=False)
+    r.add_post("/api/demo/start", start_demo)
+    r.add_post("/api/demo/send", send_demo_request)
     r.add_get("/ca.{suffix:pem|cer}", ca_file)
     if static_dir().is_dir():
         r.add_static("/static/", static_dir(), follow_symlinks=False)
