@@ -1,0 +1,679 @@
+"""The add-on under a real mitmdump subprocess, observed with raw sockets (spec §6, §10, §11.1)."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime
+import errno
+import gzip
+import ipaddress
+import json
+import os
+import socket
+import ssl
+import sys
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+from aiohttp import web
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+ROOT = Path(__file__).resolve().parent.parent
+ADDON = ROOT / "addons" / "fault.py"
+JSON_DOC = {"id": 7, "name": "devtest", "items": [1, 2], "nested": {"flag": True}}
+
+
+def pool_port() -> int:
+    """A free port in the proxy pool (profiles only accept 18000-18099)."""
+    ports = list(range(18000, 18100))
+    start = os.getpid() % len(ports)
+    for port in ports[start:] + ports[:start]:
+        if port in _used:
+            continue
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        _used.add(port)
+        return port
+    raise RuntimeError("no free port in 18000-18099")
+
+
+_used: set[int] = set()
+
+
+# ---------------------------------------------------------------- upstream
+
+
+@dataclass
+class Upstream:
+    url: str
+    calls: list[str] = field(default_factory=list)
+    tls_url: str = ""
+
+
+def _cert(tmp: Path) -> ssl.SSLContext:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    crt, pem = tmp / "up.crt", tmp / "up.key"
+    crt.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    pem.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.load_cert_chain(crt, pem)
+    # mitmproxy offers the client what the upstream accepts; with HTTP/2 left on it would
+    # offer h2 here and this HTTP/1.1-only server would pick it.
+    context.set_alpn_protocols(["h2", "http/1.1"])
+    return context
+
+
+@pytest.fixture
+async def upstream(tmp_path):
+    record = Upstream("")
+
+    async def handler(request: web.Request) -> web.StreamResponse:
+        record.calls.append(request.path)
+        if request.path == "/json":
+            body = json.dumps(JSON_DOC).encode()
+            headers = {"Content-Type": "application/json"}
+            if request.query.get("gzip"):
+                body = gzip.compress(body)
+                headers["Content-Encoding"] = "gzip"
+            return web.Response(body=body, headers=headers)
+        if request.path == "/bytes":
+            n = int(request.query.get("n", "4000"))
+            return web.Response(body=(b"0123456789" * (n // 10 + 1))[:n])
+        if request.path == "/ok":
+            return web.Response(text="all ok")
+        if request.path == "/missing":
+            return web.Response(status=404, text="nope")
+        payload = {"path": request.path_qs, "headers": dict(request.headers)}
+        return web.json_response(payload, headers={"X-Upstream": "yes", "X-Drop": "1"})
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    record.url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    tls = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=_cert(tmp_path))
+    await tls.start()
+    record.tls_url = f"https://127.0.0.1:{runner.addresses[1][1]}"
+    try:
+        yield record
+    finally:
+        await runner.cleanup()
+
+
+# ---------------------------------------------------------------- mitmdump
+
+
+@dataclass
+class Proxy:
+    data: Path
+    reverse: int
+    forward: int
+    log: Path
+    confdir: Path
+    process: asyncio.subprocess.Process
+
+    def write_rules(self, text: str) -> None:
+        target = self.data / "rules" / "main.yaml"
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text("version: 2\n" + text)
+        os.replace(tmp, target)
+
+    def log_text(self) -> str:
+        return self.log.read_text(errors="replace")
+
+
+def mitmdump_command(*args: str) -> list[str]:
+    return [sys.executable, "-c", "from mitmproxy.tools.main import mitmdump; mitmdump()", *args]
+
+
+@asynccontextmanager
+async def running(tmp: Path, upstream: Upstream, rules: str = "rules: []\n", *, tls=False):
+    data = tmp / "data"
+    for sub in ("rules", "profiles", "snippets"):
+        (data / sub).mkdir(parents=True, exist_ok=True)
+    reverse, forward = pool_port(), pool_port()
+    origin = upstream.tls_url if tls else upstream.url
+    (data / "profiles" / "p.yaml").write_text(
+        f"name: p\nmodes:\n  - reverse: {origin}\n    port: {reverse}\n"
+        f"  - forward: {{}}\n    port: {forward}\nrulesets: [main]\n"
+    )
+    (data / "rules" / "main.yaml").write_text("version: 2\n" + rules)
+    log = tmp / "mitmdump.log"
+    confdir = tmp / "conf"
+    with log.open("wb") as out:
+        process = await asyncio.create_subprocess_exec(
+            *mitmdump_command(
+                "-s", str(ADDON),
+                "--set", f"devtest_profile={data / 'profiles' / 'p.yaml'}",
+                "--set", "devtest_reload_ms=100",
+                "--mode", f"reverse:{origin}@{reverse}",
+                "--mode", f"regular@{forward}",
+                "--set", "listen_host=127.0.0.1",
+                "--set", f"confdir={confdir}",
+                "--set", "ssl_insecure=true",
+            ),
+            stdout=out,
+            stderr=out,
+        )  # fmt: skip
+    proxy = Proxy(data, reverse, forward, log, confdir, process)
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            if process.returncode is not None:
+                raise AssertionError("mitmdump exited:\n" + proxy.log_text())
+            try:
+                for port in (reverse, forward):
+                    socket.create_connection(("127.0.0.1", port), 0.2).close()
+                await asyncio.sleep(0.3)  # startup errors stop mitmdump just after it listens
+                if process.returncode is None:
+                    break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise AssertionError("mitmdump did not start:\n" + proxy.log_text()) from None
+                await asyncio.sleep(0.1)
+        try:
+            yield proxy
+        except BaseException:
+            print("---- mitmdump log ----\n" + proxy.log_text())
+            raise
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), 10)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+
+
+# ---------------------------------------------------------------- client
+
+
+@dataclass
+class Result:
+    status: int | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    body: bytes = b""
+    error: int | None = None  # errno
+    eof: bool = False  # the connection ended before the declared body
+    stalled: bool = False  # declared body never finished arriving, connection still open
+    first_byte: float = 0.0
+    elapsed: float = 0.0
+    body_span: float = 0.0  # from the first to the last body chunk
+    alpn: str | None = None
+    reader: asyncio.StreamReader | None = None
+    writer: asyncio.StreamWriter | None = None
+
+    def json(self):
+        return json.loads(self.body)
+
+
+def raw(method: str, target: str, host: str = "service", headers=(), body: bytes = b"") -> bytes:
+    lines = [f"{method} {target} HTTP/1.1", f"Host: {host}"]
+    lines.extend(f"{k}: {v}" for k, v in headers)
+    if body:
+        lines.append(f"Content-Length: {len(body)}")
+    return ("\r\n".join(lines) + "\r\n\r\n").encode() + body
+
+
+async def read_response(
+    reader: asyncio.StreamReader, wait: float, *, bodyless: bool = False
+) -> Result:
+    result = Result()
+    started = time.monotonic()
+    try:
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), wait)
+    except (ConnectionError, OSError) as exc:
+        result.error = exc.errno
+        return result
+    except asyncio.IncompleteReadError:
+        result.eof = True
+        result.elapsed = time.monotonic() - started
+        return result
+    result.first_byte = time.monotonic() - started
+    lines = head.decode("latin-1").split("\r\n")
+    result.status = int(lines[0].split(" ")[1])
+    for line in lines[1:]:
+        if ":" in line:
+            name, value = line.split(":", 1)
+            result.headers[name.strip().lower()] = value.strip()
+    length = 0 if bodyless else int(result.headers.get("content-length", "0"))
+    body = bytearray()
+    body_started = None
+    try:
+        while len(body) < length:
+            chunk = await asyncio.wait_for(reader.read(65536), wait)
+            if not chunk:
+                result.eof = True
+                break
+            now = time.monotonic()
+            body_started = body_started or now
+            result.body_span = now - body_started
+            body += chunk
+    except TimeoutError:
+        result.stalled = True
+    except (ConnectionError, OSError) as exc:
+        result.error = exc.errno
+    result.body = bytes(body)
+    result.elapsed = time.monotonic() - started
+    return result
+
+
+async def send(
+    port: int,
+    data: bytes,
+    *,
+    wait: float = 10.0,
+    connect: str | None = None,
+    cafile=None,
+    alpn: list[str] | None = None,
+    bodyless: bool = False,
+) -> Result:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    negotiated = None
+    if connect:
+        writer.write(f"CONNECT {connect} HTTP/1.1\r\nHost: {connect}\r\n\r\n".encode())
+        await reader.readuntil(b"\r\n\r\n")
+        context = ssl.create_default_context(cafile=str(cafile))
+        if alpn:
+            context.set_alpn_protocols(alpn)
+        await writer.start_tls(context, server_hostname="127.0.0.1")
+        negotiated = writer.get_extra_info("ssl_object").selected_alpn_protocol()
+    writer.write(data)
+    result = await read_response(reader, wait, bodyless=bodyless)
+    result.reader, result.writer, result.alpn = reader, writer, negotiated
+    return result
+
+
+async def get(proxy: Proxy, path: str, **kwargs) -> Result:
+    headers = kwargs.pop("headers", ())
+    result = await send(proxy.reverse, raw("GET", path, headers=headers), **kwargs)
+    if result.writer is not None:
+        result.writer.close()
+    return result
+
+
+def rule(rule_id: str, sequence: str, extra: str = "") -> str:
+    return f"  - id: {rule_id}\n{extra}    sequence: {sequence}\n"
+
+
+ALWAYS = "    after_sequence: repeat_last\n"
+
+
+# ---------------------------------------------------------------- tests
+
+
+async def test_passthrough_in_reverse_and_forward_modes(tmp_path, upstream):
+    async with running(tmp_path, upstream) as proxy:
+        reverse = await get(proxy, "/echo?x=1")
+        assert reverse.status == 200 and reverse.json()["path"] == "/echo?x=1"
+        host = upstream.url.removeprefix("http://")
+        forward = await send(proxy.forward, raw("GET", f"{upstream.url}/echo", host=host))
+        assert forward.status == 200 and forward.json()["path"] == "/echo"
+        assert upstream.calls == ["/echo", "/echo"]
+
+
+async def test_rules_tell_listeners_apart_and_run_a_sequence(tmp_path, upstream):
+    rules = "rules:\n" + rule(
+        "seq",
+        "[{action: respond, status: 503, repeat: 2}, {action: passthrough}]",
+        "    match: {listener: [__PORT__], path: /echo}\n",
+    )
+    async with running(tmp_path, upstream, "rules: []\n") as proxy:
+        proxy.write_rules(rules.replace("__PORT__", str(proxy.reverse)))
+        await asyncio.sleep(0.5)
+        host = upstream.url.removeprefix("http://")
+        forward = await send(proxy.forward, raw("GET", f"{upstream.url}/echo", host=host))
+        assert forward.status == 200
+        assert [(await get(proxy, "/echo")).status for _ in range(3)] == [503, 503, 200]
+        assert upstream.calls == ["/echo", "/echo"]
+
+
+async def test_respond_redirect_and_header_changes(tmp_path, upstream):
+    rules = (
+        "rules:\n"
+        + rule(
+            "fake",
+            "[{action: respond, status: 418, json_body: {error: teapot}, "
+            "headers: {Retry-After: '5'}}]",
+            "    match: {path: /fake}\n" + ALWAYS,
+        )
+        + rule(
+            "moved",
+            "[{action: redirect, status: 307, location: /echo}]",
+            "    match: {path: /moved}\n" + ALWAYS,
+        )
+        + rule("loop", "[{action: redirect, loop: true}]", "    match: {path: /loop}\n" + ALWAYS)
+        + rule(
+            "shape",
+            "[{actions: [{action: delay_before, seconds: 0.3}, "
+            "{action: set_header, target: request, name: X-Injected, value: yes}, "
+            "{action: set_header, name: X-Fault, value: on}, "
+            "{action: remove_header, name: X-Drop}]}]",
+            "    match: {path: /echo}\n" + ALWAYS,
+        )
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        fake = await get(proxy, "/fake")
+        assert fake.status == 418 and fake.json() == {"error": "teapot"}
+        assert fake.headers["content-type"] == "application/json"
+        assert fake.headers["retry-after"] == "5"
+        moved = await get(proxy, "/moved")
+        assert moved.status == 307 and moved.headers["location"] == "/echo"
+        loop = await get(proxy, "/loop?a=1")
+        assert loop.status == 302 and loop.headers["location"] == "/loop?a=1"
+        shaped = await get(proxy, "/echo")
+        assert shaped.first_byte >= 0.3
+        assert shaped.json()["headers"]["X-Injected"] == "yes"
+        assert shaped.headers["x-fault"] == "on" and "x-drop" not in shaped.headers
+        assert upstream.calls == ["/echo"]
+
+
+async def test_timeout_and_disconnect(tmp_path, upstream):
+    rules = (
+        "rules:\n"
+        + rule("hang", "[{action: timeout, seconds: 0.5}]", "    match: {path: /hang}\n" + ALWAYS)
+        + rule("rst", "[{action: disconnect}]", "    match: {path: /rst}\n" + ALWAYS)
+        + rule(
+            "close", "[{action: disconnect, mode: close}]", "    match: {path: /close}\n" + ALWAYS
+        )
+        + rule(
+            "rst-late",
+            "[{action: disconnect}]",
+            "    phase: response\n    match: {path: /ok}\n" + ALWAYS,
+        )
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        hang = await get(proxy, "/hang")
+        assert hang.eof and hang.status is None and 0.5 <= hang.elapsed < 5
+        assert (await get(proxy, "/rst")).error == errno.ECONNRESET
+        closed = await get(proxy, "/close")
+        assert closed.eof and closed.error is None
+        assert upstream.calls == []
+        assert (await get(proxy, "/ok")).error == errno.ECONNRESET
+        assert upstream.calls == ["/ok"]
+
+
+async def test_response_phase_replaces_a_real_response(tmp_path, upstream):
+    rules = "rules:\n" + rule(
+        "swap",
+        "[{action: respond, status: 500, json_body: {error: injected}}]",
+        "    phase: response\n"
+        "    match: {response: {status: [2xx], body: {contains: ok}}}\n" + ALWAYS,
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        swapped = await get(proxy, "/ok")
+        assert swapped.status == 500 and swapped.json() == {"error": "injected"}
+        assert (await get(proxy, "/missing")).status == 404
+        assert upstream.calls == ["/ok", "/missing"]
+
+
+async def test_body_changes(tmp_path, upstream):
+    rules = (
+        "rules:\n"
+        + rule(
+            "patch",
+            "[{action: patch_json, remove: [$.name], set: {'$.items[0]': 9}, "
+            "retype: {$.id: string}}]",
+            "    match: {path: /json}\n" + ALWAYS,
+        )
+        + rule(
+            "broken",
+            "[{action: malform, kind: invalid_json}, {action: malform, kind: empty}, "
+            "{action: malform, kind: wrong_content_type}]",
+            "    match: {path: /echo}\n",
+        )
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        expected = {"id": "7", "items": [9, 2], "nested": {"flag": True}}
+        assert (await get(proxy, "/json")).json() == expected
+        zipped = await get(proxy, "/json?gzip=1", headers=[("Accept-Encoding", "gzip")])
+        assert zipped.headers["content-encoding"] == "gzip"
+        assert json.loads(gzip.decompress(zipped.body)) == expected
+        invalid = await get(proxy, "/echo")
+        with pytest.raises(ValueError):
+            invalid.json()
+        empty = await get(proxy, "/echo")
+        assert empty.status == 200 and empty.body == b""
+        html = await get(proxy, "/echo")
+        assert html.headers["content-type"] == "text/html; charset=utf-8"
+        assert html.json()["path"] == "/echo"
+
+
+async def test_truncate_modes(tmp_path, upstream):
+    rules = (
+        "rules:\n"
+        + rule(
+            "cut",
+            "[{action: truncate, after_percent: 50}]",
+            "    match: {path: /bytes, query: {mode: close}}\n" + ALWAYS,
+        )
+        + rule(
+            "lie",
+            "[{action: truncate, after_bytes: 1000, mode: length_mismatch}]",
+            "    match: {path: /bytes, query: {mode: lie}}\n" + ALWAYS,
+        )
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        cut = await get(proxy, "/bytes?n=4000&mode=close")
+        assert cut.headers["content-length"] == "4000" and len(cut.body) == 2000 and cut.eof
+        lie = await get(proxy, "/bytes?n=4000&mode=lie", wait=1.5)
+        assert lie.headers["content-length"] == "4000" and len(lie.body) == 1000 and lie.stalled
+
+
+async def test_slow_body_paces_one_response_only(tmp_path, upstream):
+    rules = "rules:\n" + rule(
+        "slow",
+        "[{action: slow_body, bytes_per_second: 4000, first_byte_delay: 0.3}]",
+        "    match: {path: /bytes, query: {slow: '1'}}\n" + ALWAYS,
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        slow = await send(proxy.reverse, raw("GET", "/bytes?n=4000&slow=1"))
+        assert slow.first_byte >= 0.3 and slow.body_span >= 0.6
+        assert slow.body == (b"0123456789" * 400)
+        assert slow.writer is not None and slow.reader is not None
+        slow.writer.write(raw("GET", "/bytes?n=4000"))
+        fast = await read_response(slow.reader, 10)
+        slow.writer.close()
+        assert fast.status == 200 and len(fast.body) == 4000 and fast.elapsed < 0.5
+
+
+async def test_https_through_the_forward_proxy(tmp_path, upstream):
+    rules = (
+        "rules:\n"
+        + rule(
+            "slow",
+            "[{action: slow_body, bytes_per_second: 4000}]",
+            "    match: {path: /bytes}\n" + ALWAYS,
+        )
+        + rule("rst", "[{action: disconnect}]", "    match: {path: /rst}\n" + ALWAYS)
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        target = upstream.tls_url.removeprefix("https://")
+        cafile = proxy.confdir / "mitmproxy-ca-cert.pem"
+        slow = await send(
+            proxy.forward,
+            raw("GET", "/bytes?n=4000", host=target),
+            connect=target,
+            cafile=cafile,
+            alpn=["h2", "http/1.1"],
+        )
+        assert slow.alpn == "http/1.1"  # HTTP/2 is turned off even when the client offers it
+        # Pacing happens below TLS, so the body arrives as one record once it is all paced.
+        assert slow.body == (b"0123456789" * 400) and slow.elapsed >= 0.8
+        reset = await send(
+            proxy.forward, raw("GET", "/rst", host=target), connect=target, cafile=cafile
+        )
+        assert reset.error == errno.ECONNRESET
+
+
+async def test_hot_reload_swaps_valid_plans_and_keeps_the_last_good_one(tmp_path, upstream):
+    first = "rules:\n" + rule("r", "[{action: respond, status: 501}]", ALWAYS)
+    async with running(tmp_path, upstream, first) as proxy:
+        assert (await get(proxy, "/echo")).status == 501
+        proxy.write_rules("rules:\n" + rule("r", "[{action: respond, status: 502}]", ALWAYS))
+        await asyncio.sleep(0.6)
+        assert (await get(proxy, "/echo")).status == 502
+        proxy.write_rules("rules:\n  - id: r\n    sequence: [{action: nope}]\n")
+        await asyncio.sleep(0.6)
+        assert (await get(proxy, "/echo")).status == 502
+        assert "plan_rejected" in proxy.log_text()
+
+
+async def test_hot_reload_under_concurrent_requests(tmp_path, upstream):
+    # The request header goes to the upstream and comes back in its echo; the response
+    # header is added after the upstream answers. Equal values mean one plan per request.
+    def version(n: int) -> str:
+        return (
+            "rules:\n"
+            + rule(
+                "req",
+                f"[{{action: set_header, target: request, name: X-Req, value: v{n}}}]",
+                ALWAYS,
+            )
+            + rule(
+                "res",
+                f"[{{action: set_header, name: X-Res, value: v{n}}}]",
+                "    phase: response\n" + ALWAYS,
+            )
+        )
+
+    async with running(tmp_path, upstream, version(0)) as proxy:
+        stop = asyncio.Event()
+
+        async def flip() -> None:
+            n = 0
+            while not stop.is_set():
+                n += 1
+                proxy.write_rules(version(n))
+                await asyncio.sleep(0.03)
+
+        flipper = asyncio.create_task(flip())
+        limit = asyncio.Semaphore(10)
+
+        async def one() -> Result:
+            async with limit:
+                return await get(proxy, "/echo")
+
+        results: list[Result] = []
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            results += await asyncio.gather(*(one() for _ in range(40)))
+            if len(results) >= 120 and len({r.headers["x-res"] for r in results}) >= 3:
+                break
+        stop.set()
+        await flipper
+        assert all(r.status == 200 for r in results)
+        assert all(r.json()["headers"]["X-Req"] == r.headers["x-res"] for r in results)
+        assert len({r.headers["x-res"] for r in results}) >= 3
+
+
+async def test_slow_body_with_connection_close_and_a_client_that_leaves(tmp_path, upstream):
+    rules = "rules:\n" + rule(
+        "slow",
+        "[{action: slow_body, bytes_per_second: 2000}]",
+        "    match: {path: /bytes}\n" + ALWAYS,
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        closing = await send(
+            proxy.reverse, raw("GET", "/bytes?n=2000", headers=[("Connection", "close")])
+        )
+        assert len(closing.body) == 2000 and closing.body_span >= 0.5
+        assert closing.reader is not None and closing.writer is not None
+        assert await asyncio.wait_for(closing.reader.read(), 5) == b""  # closed after the body
+        closing.writer.close()
+
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy.reverse)
+        writer.write(raw("GET", "/bytes?n=20000"))
+        await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+        writer.transport.abort()  # leaves while the body is still being paced
+        await asyncio.sleep(0.5)
+        after = await get(proxy, "/ok")
+        assert after.status == 200 and after.body == b"all ok"
+        assert "Traceback" not in proxy.log_text()
+
+
+async def test_respond_with_body_changes_and_pacing(tmp_path, upstream):
+    rules = (
+        "rules:\n"
+        + rule(
+            "mock",
+            "[{actions: [{action: respond, status: 200, json_body: {a: 1, b: 2}},"
+            " {action: patch_json, set: {'$.a': 9}},"
+            " {action: slow_body, bytes_per_second: 1000, first_byte_delay: 0.3}]}]",
+            "    match: {path: /mock}\n" + ALWAYS,
+        )
+        + rule(
+            "head",
+            "[{action: respond, status: 200, body: hello}]",
+            "    match: {path: /head}\n" + ALWAYS,
+        )
+        + rule("late", "[{action: delay_after, seconds: 0.4}]", "    match: {path: /ok}\n" + ALWAYS)
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        mock = await get(proxy, "/mock")
+        assert mock.json() == {"a": 9, "b": 2} and mock.first_byte >= 0.3
+        assert upstream.calls.count("/mock") == 0
+
+        head = await send(proxy.reverse, raw("HEAD", "/head"), bodyless=True)
+        assert head.status == 200 and head.headers["content-length"] == "5"
+        assert head.reader is not None and head.writer is not None
+        head.writer.write(raw("GET", "/head"))  # same connection: framing still intact
+        follow = await read_response(head.reader, 5)
+        head.writer.close()
+        assert follow.status == 200 and follow.body == b"hello"
+
+        late = await get(proxy, "/ok")
+        assert late.body == b"all ok" and late.first_byte >= 0.4
+
+
+async def test_an_invalid_profile_stops_mitmdump_at_startup(tmp_path):
+    data = tmp_path / "data"
+    (data / "profiles").mkdir(parents=True)
+    (data / "profiles" / "p.yaml").write_text("name: p\nmodes: []\n")
+    process = await asyncio.create_subprocess_exec(
+        *mitmdump_command(
+            "-s", str(ADDON),
+            "--set", f"devtest_profile={data / 'profiles' / 'p.yaml'}",
+            "--set", f"confdir={tmp_path / 'conf'}",
+            "--mode", f"regular@{pool_port()}",
+            "--set", "listen_host=127.0.0.1",
+        ),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )  # fmt: skip
+    output, _ = await asyncio.wait_for(process.communicate(), 60)
+    assert process.returncode == 1
+    assert b"devtest profile is invalid" in output and b"modes" in output
