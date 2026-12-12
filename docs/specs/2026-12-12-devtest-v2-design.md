@@ -15,7 +15,7 @@
 
 | # | 主题 | 决定 |
 | --- | --- | --- |
-| 1 | 底座 | 标准 `mitmdump` + 自有故障插件 `fault.py`。真实 TCP RST 降级为普通断开（见 §11 技术验证） |
+| 1 | 底座 | 标准 `mitmdump` + 自有故障插件 `fault.py`。M0 验证：真实 TCP RST 可以保留（见 §11.1） |
 | 2 | 组合 | 一个故障插件 + 规则文件。修饰类动作可叠加，终结类动作取第一条命中 |
 | 3 | 代理模式 | 反向、正向（含 HTTPS 拦截）。不做上游代理 |
 | 4 | 容器 | 单镜像：UI 兼进程管理，在容器内启停 mitmdump |
@@ -186,7 +186,7 @@ rules:
 | respond | 终结 | 两者 | status, headers, body / json_body / body_base64 |
 | redirect | 终结 | 请求 | status 301/302/307/308, location；`loop: true` 指回自身 |
 | timeout | 终结 | 请求 | seconds（挂起后断开） |
-| disconnect | 终结 | 两者 | 关闭客户端连接（RST 降级，见 §11） |
+| disconnect | 终结 | 两者 | `mode: reset`（真实 RST，默认）/ `close`（普通断开），见 §11.1 |
 
 `respond` 在请求阶段是不访问上游的假响应；在响应阶段是上游执行后替换（对应现有 `respond_after`）。
 
@@ -275,6 +275,20 @@ UI 显示每个配置生成的完整命令，可复制到容器外单独运行�
 3. `truncate` 两种模式在 mitmproxy 中能否产生（长度不符可能被自动修正）。
 4. `disconnect` 能否通过设置 SO_LINGER=0 拿到真正的 RST；拿不到则接受普通断开。
 5. 热加载期间并发请求的一致性。
+
+### 11.1 M0 结论（2026-12-12，mitmproxy 12.2.3，脚本 `spikes/m0/`）
+
+运行：`bash .agent/run.sh uv run python spikes/m0/run_spike.py`。一个真实 mitmdump 子进程，两个 HTTP 上游、一个 HTTPS 上游，原始 socket 客户端。
+
+| # | 项目 | 结果 | 对实现的影响 |
+| --- | --- | --- | --- |
+| 1 | 多模式 | 一个进程同开 2 个 `reverse` + 1 个 `regular`，各自转到正确上游。插件用 `flow.client_conn.proxy_mode.full_spec` 和监听端口区分 | 规则可加 `match.listener`（按端口）；日志记录 mode |
+| 2 | slow_body | 可行，明文和 HTTPS 拦截都通过：首字节 0.5 秒，4000 字节按 2000 B/s 约 2 秒，body 完整；同一 keep-alive 连接的下一个响应不受影响 | 不经流式回调，而是在 response 钩子里临时包裹该客户端连接的写端（TLS 之下），只对紧随其后的一次同步写入限速 |
+| 3 | truncate | `close`：声明 4000、发 2000 后 EOF；`length_mismatch`：声明 4000、发 2000 后连接保持，客户端超时。HTTPS 下相同 | mitmproxy 原样发送插件设定的 Content-Length，不会自动修正 |
+| 4 | disconnect | 请求阶段和响应阶段、明文和 HTTPS 下，客户端都得到 `ECONNRESET`（errno 104）；请求阶段后端调用 0 次 | 决策 #1 不再需要降级。`timeout` 到时用普通断开（客户端看到 EOF） |
+| 5 | 热加载 | 300 个并发请求（20 并行），规则文件被原子替换 85 次，0 个请求出现版本不一致或失败 | 每个请求开始时取一次计划快照；新计划整体替换引用；无效文件保留旧计划 |
+
+2、3（close 模式）、4 用到 mitmproxy 内部结构：`proxyserver.connections[client_conn.id].transports[client].writer`。处理方式与现有 `http1_compat.py` 相同：锁定 mitmproxy==12.2.3，插件加载时自检这些属性，不符合就拒绝启动并说明原因，另有专门的兼容性测试。HTTP/2 会让同一连接上的所有流一起限速，因此启动配置默认 `http2=false`（本版不做 HTTP/2 故障）。
 
 ## 12. 假设（请确认或修改）
 
