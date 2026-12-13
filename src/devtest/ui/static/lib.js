@@ -1,5 +1,7 @@
 // Pure helpers for the UI: no DOM, so they run under node's test runner too.
 
+import { t } from "./i18n.js";
+
 // A form field holds text. Numbers, booleans, null and JSON lists or mappings become
 // values; anything else stays a string (as YAML would read most of it).
 export function parseValue(text) {
@@ -50,80 +52,121 @@ const isMapping = (value) => Boolean(value) && typeof value === "object" && !Arr
 // sees (null: the upstream's own status, for faults that change a real response).
 export const FAULTS = {
   status: {
-    label: "返回状态码",
-    param: { label: "状态码", def: 503, min: 200, max: 599, integer: true },
+    label: t("返回状态码"),
+    param: { label: t("状态码"), def: 503, min: 200, max: 599, integer: true },
     step: (v) => ({ action: "respond", status: v }),
     value: (a) => (a.action === "respond" && Object.keys(a).length === 2 && Number.isInteger(a.status) ? a.status : undefined),
     expect: (v) => v,
-    text: (v) => `返回 ${v}`,
+    text: (v) => t("返回 {0}", v),
   },
   timeout: {
-    label: "超时",
-    param: { label: "挂起", def: 30, min: 0.1, max: 3600, unit: "秒" },
+    label: t("超时"),
+    param: { label: t("挂起"), def: 30, min: 0.1, max: 3600, unit: t("秒") },
     step: (v) => ({ action: "timeout", seconds: v }),
     value: (a) => (a.action === "timeout" && Object.keys(a).length === 2 && typeof a.seconds === "number" ? a.seconds : undefined),
     expect: () => "timeout",
-    text: (v) => `挂起 ${v} 秒后超时`,
+    text: (v) => t("挂起 {0} 秒后超时", v),
   },
   disconnect: {
-    label: "断开连接",
+    label: t("断开连接"),
     step: () => ({ action: "disconnect", mode: "reset" }),
     value: (a) => (a.action === "disconnect" && Object.keys(a).length === 2 && a.mode === "reset" ? null : undefined),
     expect: () => "reset",
-    text: () => "断开连接",
+    text: () => t("断开连接"),
   },
   delay: {
-    label: "慢响应",
-    param: { label: "先等", def: 3, min: 0.1, max: 3600, unit: "秒" },
+    label: t("慢响应"),
+    param: { label: t("先等"), def: 3, min: 0.1, max: 3600, unit: t("秒") },
     step: (v) => ({ action: "delay_before", seconds: v }),
     value: (a) => (a.action === "delay_before" && Object.keys(a).length === 2 && typeof a.seconds === "number" ? a.seconds : undefined),
     expect: () => null,
-    text: (v) => `先等 ${v} 秒再转发`,
+    text: (v) => t("先等 {0} 秒再转发", v),
   },
   slow_body: {
-    label: "很慢地发送正文",
-    param: { label: "每秒", def: 1024, min: 1, max: 1_000_000_000, unit: "字节", integer: true },
+    label: t("很慢地发送正文"),
+    param: { label: t("每秒"), def: 1024, min: 1, max: 1_000_000_000, unit: t("字节"), integer: true },
     step: (v) => ({ action: "slow_body", bytes_per_second: v }),
     value: (a) => (a.action === "slow_body" && Object.keys(a).length === 2 && Number.isInteger(a.bytes_per_second) ? a.bytes_per_second : undefined),
     expect: () => null,
-    text: (v) => `每秒只发 ${v} 字节正文`,
+    text: (v) => t("每秒只发 {0} 字节正文", v),
   },
   truncate: {
-    label: "只发一半正文",
+    label: t("只发一半正文"),
     step: () => ({ action: "truncate", after_percent: 50 }),
     value: (a) => (a.action === "truncate" && Object.keys(a).length === 2 && a.after_percent === 50 ? null : undefined),
     expect: () => null,
-    text: () => "只发一半正文后断开",
+    text: () => t("只发一半正文后断开"),
   },
   malform: {
-    label: "坏数据",
-    choices: [["invalid_json", "坏 JSON"], ["empty", "空正文"], ["wrong_content_type", "返回 HTML"]],
+    label: t("坏数据"),
+    choices: [["invalid_json", t("坏 JSON")], ["empty", t("空正文")], ["wrong_content_type", t("返回 HTML")]],
     param: { def: "invalid_json" },
     step: (v) => ({ action: "malform", kind: v }),
     value: (a) => (a.action === "malform" && Object.keys(a).length === 2 && ["invalid_json", "empty", "wrong_content_type"].includes(a.kind) ? a.kind : undefined),
     expect: () => null,
-    text: (v) => ({ invalid_json: "返回坏 JSON", empty: "返回空正文", wrong_content_type: "返回 HTML 代替 JSON" })[v],
+    text: (v) => ({ invalid_json: t("返回坏 JSON"), empty: t("返回空正文"), wrong_content_type: t("返回 HTML 代替 JSON") })[v],
   },
   redirect: {
-    label: "循环重定向",
+    label: t("循环重定向"),
     step: () => ({ action: "redirect", loop: true }),
     value: (a) => (a.action === "redirect" && Object.keys(a).length === 2 && a.loop === true ? null : undefined),
     expect: () => 302,
-    text: () => "重定向回自己（循环）",
+    text: () => t("重定向回自己（循环）"),
   },
 };
 
 // When the fault happens. ``n`` is the mode's one number (absent for "always").
 export const MODES = {
-  first: { label: "前 N 次", n: { def: 2, min: 1, max: 99, unit: "次" } },
-  from: { label: "从第 N 次起", n: { def: 3, min: 2, max: 99, unit: "次" } },
-  every: { label: "每 N 次一次", n: { def: 3, min: 2, max: 99, unit: "次" } },
-  window: { label: "持续 N 秒", n: { def: 30, min: 1, max: 3600, unit: "秒" } },
-  always: { label: "每次" },
-  random: { label: "随机 N%", n: { def: 25, min: 1, max: 99, unit: "%" } },
+  first: { label: t("前 N 次"), n: { def: 2, min: 1, max: 99, unit: t("次") } },
+  from: { label: t("从第 N 次起"), n: { def: 3, min: 2, max: 99, unit: t("次") } },
+  every: { label: t("每 N 次一次"), n: { def: 3, min: 2, max: 99, unit: t("次") } },
+  window: { label: t("持续 N 秒"), n: { def: 30, min: 1, max: 3600, unit: t("秒") } },
+  always: { label: t("每次") },
+  random: { label: t("随机 N%"), n: { def: 25, min: 1, max: 99, unit: "%" } },
 };
 
 export const MAX_STEPS = 3;
+
+// Usage examples on the requests page: a scene to put in the sentence, how many requests to
+// send, and what each one should show. ``exampleCommand`` writes the curl to send them.
+export const EXAMPLES = [
+  {
+    id: "retry",
+    title: t("重试：前 2 次返回 503，第 3 次放行"),
+    scene: { mode: "first", n: 2, steps: [{ fault: "status", value: 503, times: 2 }] },
+    runs: 3,
+    expect: [t("第 1、2 次：503"), t("第 3 次：上游的正常响应（如 200）")],
+  },
+  {
+    id: "slow",
+    title: t("慢响应：每次先等 3 秒再转发"),
+    scene: { mode: "always", n: 2, steps: [{ fault: "delay", value: 3, times: 1 }] },
+    runs: 3,
+    timed: true,
+    expect: [t("每次：200，耗时 3 秒多一点")],
+  },
+  {
+    id: "timeout",
+    title: t("超时后放行：第 1 次挂起 5 秒后断开，之后放行"),
+    scene: { mode: "first", n: 1, steps: [{ fault: "timeout", value: 5, times: 1 }] },
+    runs: 2,
+    timed: true,
+    maxTime: 15,
+    expect: [t("第 1 次：约 5 秒后 curl 报 Empty reply from server，状态显示 000"), t("第 2 次：200")],
+  },
+];
+
+// The curl for an example against a profile's mode ({port, reverse} or {port, forward}).
+export function exampleCommand(example, mode, path) {
+  const proxy = `http://127.0.0.1:${mode?.port ?? 18000}`;
+  const target = mode && "forward" in mode ? `-x ${proxy} http://httpbin.org${path}` : `${proxy}${path}`;
+  const format = example.timed ? '"%{http_code} %{time_total}s\\n"' : '"%{http_code}\\n"';
+  const limit = example.maxTime ? ` --max-time ${example.maxTime}` : "";
+  const one = `curl -sS -o /dev/null${limit} -w ${format} ${target}`;
+  if (example.runs < 2) return one;
+  const range = Array.from({ length: example.runs }, (_, i) => i + 1).join(" ");
+  return `for i in ${range}; do ${one}; done`;
+}
 
 function faultOf(action) {
   if (!isMapping(action)) return null;
@@ -248,7 +291,7 @@ export function expectedOf(scene) {
     const expect = f.expect(step.value);
     return { expect: expect ?? scene.recovered, label: f.text(step.value), fault: true };
   };
-  const pass = { expect: scene.recovered, label: "放行", fault: false };
+  const pass = { expect: scene.recovered, label: t("放行"), fault: false };
   if (scene.mode === "first") {
     return [...scene.steps.flatMap((step) => Array(step.times).fill(fault(step))), pass];
   }
@@ -261,37 +304,38 @@ export function expectedOf(scene) {
 // What the next request gets after ``count`` requests of this rule (counted from 0).
 export function nextOf(scene, count) {
   const list = expectedOf(scene);
-  if (scene.mode === "window") return `${scene.n} 秒内：${FAULTS[scene.steps[0].fault].text(scene.steps[0].value)}，之后放行`;
-  if (scene.mode === "random") return `约 ${scene.n}% 的请求：${FAULTS[scene.steps[0].fault].text(scene.steps[0].value)}`;
-  if (scene.mode === "from") return count + 1 >= scene.n ? list[scene.n - 1].label : "放行";
-  if (scene.mode === "every") return (count + 1) % scene.n === 0 ? list[scene.n - 1].label : "放行";
+  if (scene.mode === "window") return t("{0} 秒内：{1}，之后放行", scene.n, FAULTS[scene.steps[0].fault].text(scene.steps[0].value));
+  if (scene.mode === "random") return t("约 {0}% 的请求：{1}", scene.n, FAULTS[scene.steps[0].fault].text(scene.steps[0].value));
+  if (scene.mode === "from") return count + 1 >= scene.n ? list[scene.n - 1].label : t("放行");
+  if (scene.mode === "every") return (count + 1) % scene.n === 0 ? list[scene.n - 1].label : t("放行");
   if (scene.mode === "always") return list[0].label;
-  return count < list.length - 1 ? list[count].label : "放行";
+  return count < list.length - 1 ? list[count].label : t("放行");
 }
 
 // The scene in one line, for a rule's summary.
 export function sceneText(scene) {
   const what = scene.steps.map((step, i) => {
     const text = FAULTS[step.fault].text(step.value);
-    return scene.mode === "first" ? `${i ? "然后" : "前"} ${step.times} 次${text}` : text;
-  }).join("，");
+    if (scene.mode !== "first") return text;
+    return i ? t("然后 {0} 次{1}", step.times, text) : t("前 {0} 次{1}", step.times, text);
+  }).join(t("，"));
   const when = {
     first: "",
-    from: `从第 ${scene.n} 次起每次`,
-    every: `每 ${scene.n} 次有一次`,
-    window: `第一次起 ${scene.n} 秒内每次`,
-    always: "每次",
-    random: `约 ${scene.n}% 的请求`,
+    from: t("从第 {0} 次起每次", scene.n),
+    every: t("每 {0} 次有一次", scene.n),
+    window: t("第一次起 {0} 秒内每次", scene.n),
+    always: t("每次"),
+    random: t("约 {0}% 的请求", scene.n),
   }[scene.mode];
-  const tail = scene.mode === "first" ? "，之后放行" : scene.mode === "window" ? "，之后放行" : "";
-  return `${scene.method} ${scene.path}${scene.prefix ? " 及子路径" : ""}：${when}${what}${tail}`;
+  const tail = scene.mode === "first" ? t("，之后放行") : scene.mode === "window" ? t("，之后放行") : "";
+  return t("{0} {1}{2}：{3}{4}{5}", scene.method, scene.path, scene.prefix ? t(" 及子路径") : "", when, what, tail);
 }
 
 // A result as the page says it: a status stays a number; an outcome gets its Chinese name.
 export function resultLabel(result) {
   if (result == null) return "";
   if (Number.isInteger(result)) return String(result);
-  return ({ timeout: "超时", reset: "断开", closed: "断开", client_closed: "客户端已断开", error: "出错" })[result] || String(result);
+  return ({ timeout: t("超时"), reset: t("断开"), closed: t("断开"), client_closed: t("客户端已断开"), error: t("出错") })[result] || String(result);
 }
 
 // The longest prefix of ``path`` that ``known`` holds: where to show a problem.
@@ -465,39 +509,39 @@ export function overlap(tail, streamed) {
 // What a request's injected faults are called in the request table (spec decision 19):
 // the terminal first, then modifiers, in the glossary's words; "放行" when nothing fired.
 const ACTION_NAMES = {
-  redirect: "重定向",
-  timeout: "超时",
-  disconnect: "断开",
-  delay_before: "慢响应",
-  delay_after: "延迟收尾",
-  set_header: "改请求头或响应头",
-  remove_header: "删请求头或响应头",
-  patch_json: "改写 JSON 字段",
-  slow_body: "很慢地发送正文",
-  truncate: "只发部分正文",
-  malform: "坏数据",
+  redirect: t("重定向"),
+  timeout: t("超时"),
+  disconnect: t("断开"),
+  delay_before: t("慢响应"),
+  delay_after: t("延迟收尾"),
+  set_header: t("改请求头或响应头"),
+  remove_header: t("删请求头或响应头"),
+  patch_json: t("改写 JSON 字段"),
+  slow_body: t("很慢地发送正文"),
+  truncate: t("只发部分正文"),
+  malform: t("坏数据"),
 };
 const ACTION_KIND = { respond: "status", redirect: "status", timeout: "cut", disconnect: "cut", delay_before: "slow", delay_after: "slow", slow_body: "slow", truncate: "body", malform: "body", patch_json: "body" };
 
 export function injectedOf(entry) {
   const actions = Array.isArray(entry?.actions) ? entry.actions.filter((a) => typeof a === "string") : [];
-  if (!actions.length) return { text: "放行", kind: "pass", title: "" };
+  if (!actions.length) return { text: t("放行"), kind: "pass", title: "" };
   const names = actions.map((action) => (action === "respond"
-    ? (Number.isInteger(entry.status) ? `返回 ${entry.status}` : "返回状态码")
+    ? (Number.isInteger(entry.status) ? t("返回 {0}", entry.status) : t("返回状态码"))
     : ACTION_NAMES[action] ?? action));
   const hits = Array.isArray(entry.hits) ? entry.hits : [];
   const lead = hits.find((hit) => hit && hit.rule === entry.rule && hit.outcome === "triggered");
-  const nth = Number.isInteger(lead?.count) ? ` · 第 ${lead.count} 次` : "";
-  return { text: `${[...new Set(names)].join(" + ")}${nth}`, kind: ACTION_KIND[actions[0]] ?? "body", title: entry.rule ? `规则：${entry.rule}` : "" };
+  const nth = Number.isInteger(lead?.count) ? t(" · 第 {0} 次", lead.count) : "";
+  return { text: `${[...new Set(names)].join(" + ")}${nth}`, kind: ACTION_KIND[actions[0]] ?? "body", title: entry.rule ? t("规则：{0}", entry.rule) : "" };
 }
 
 // One matched rule of a request, for its details: which call it was and whether it fired.
 const HIT_OUTCOMES = {
-  triggered: "已注入",
-  before_start: "还没到开始的那一次",
-  not_nth: "不是要注入的那一次",
-  window_off: "不在注入的时间段内",
-  not_sampled: "随机没有选中",
+  triggered: t("已注入"),
+  before_start: t("还没到开始的那一次"),
+  not_nth: t("不是要注入的那一次"),
+  window_off: t("不在注入的时间段内"),
+  not_sampled: t("随机没有选中"),
 };
 
 export function hitOutcomeText(outcome) {
@@ -506,19 +550,19 @@ export function hitOutcomeText(outcome) {
 
 export function hitText(hit) {
   if (!hit || typeof hit !== "object") return "";
-  const fired = hit.outcome === "triggered" && hit.step == null ? "步骤已走完，放行" : HIT_OUTCOMES[hit.outcome] ?? hit.outcome;
-  const parts = [hit.rule, `第 ${hit.count} 次`, fired];
-  if (Number.isInteger(hit.step) && hit.outcome === "triggered") parts.push(`第 ${hit.step + 1} 步`);
-  if (hit.scope && hit.scope !== "global") parts.push(`按 ${hit.scope} 计数`);
+  const fired = hit.outcome === "triggered" && hit.step == null ? t("步骤已走完，放行") : HIT_OUTCOMES[hit.outcome] ?? hit.outcome;
+  const parts = [hit.rule, t("第 {0} 次", hit.count), fired];
+  if (Number.isInteger(hit.step) && hit.outcome === "triggered") parts.push(t("第 {0} 步", hit.step + 1));
+  if (hit.scope && hit.scope !== "global") parts.push(t("按 {0} 计数", hit.scope));
   return parts.join("  ");
 }
 
 // ---------------------------------------------------------------- 新建代理 (spec decision 20)
 
 export const NEW_PROXY_KINDS = [
-  { kind: "reverse", label: "改 Base URL（反向代理）", hint: "把应用的 Base URL 换成代理的地址，代理再转给真实服务。" },
-  { kind: "forward", label: "设置 HTTP 代理（正向代理）", hint: "不改 Base URL，在应用或系统里把 HTTP 代理设成它。访问 HTTPS 时要装 CA 证书，创建后会说明。" },
-  { kind: "record", label: "只记录不注入", hint: "只看应用发了什么，不改任何响应。" },
+  { kind: "reverse", label: t("改 Base URL（反向代理）"), hint: t("把应用的 Base URL 换成代理的地址，代理再转给真实服务。") },
+  { kind: "forward", label: t("设置 HTTP 代理（正向代理）"), hint: t("不改 Base URL，在应用或系统里把 HTTP 代理设成它。访问 HTTPS 时要装 CA 证书，创建后会说明。") },
+  { kind: "record", label: t("只记录不注入"), hint: t("只看应用发了什么，不改任何响应。") },
 ];
 
 const MAX_ORIGINS = { reverse: 2, record: 1 };
@@ -545,13 +589,13 @@ export function newProxyPlan(kind, originsText, typedName, takenNames = []) {
   if (kind === "forward") {
     return { template: "forward-http", origins: [], name: typedName?.trim() || freeName("forward", taken) };
   }
-  if (!(kind in MAX_ORIGINS)) return { error: `未知类型 ${kind}` };
-  if (!lines.length) return { error: "请填写真实服务的地址，例如 https://api.mycompany.com" };
+  if (!(kind in MAX_ORIGINS)) return { error: t("未知类型 {0}", kind) };
+  if (!lines.length) return { error: t("请填写真实服务的地址，例如 https://api.mycompany.com") };
   const urls = lines.map(originOf);
   const bad = lines.find((_, i) => !urls[i]);
-  if (bad) return { error: `地址「${bad}」不能用：请填 http:// 或 https:// 开头、不带路径的地址。` };
+  if (bad) return { error: t("地址「{0}」不能用：请填 http:// 或 https:// 开头、不带路径的地址。", bad) };
   if (lines.length > MAX_ORIGINS[kind]) {
-    return { error: kind === "record" ? "只记录不注入只能填 1 个地址。" : "最多填 2 个地址；更多的可以在创建后用「编辑 YAML」加。" };
+    return { error: kind === "record" ? t("只记录不注入只能填 1 个地址。") : t("最多填 2 个地址；更多的可以在创建后用「编辑 YAML」加。") };
   }
   const base = urls[0].hostname + (kind === "record" ? "-record" : "");
   return {

@@ -30,7 +30,10 @@ import {
   pathOf,
   NEW_PROXY_KINDS,
   newProxyPlan,
+  EXAMPLES,
+  exampleCommand,
 } from "./lib.js";
+import { LANGS, lang, serverText, setLang, t } from "./i18n.js";
 import { presetText, ACTION_SPECS, AFTER_CHOICES, BODY_KINDS, CONDITION_FIELDS, METHODS, PATH_KINDS, TRIGGER_FIELDS, ruleText, switchAction } from "./ruleform.js";
 
 // ---------------------------------------------------------------- basics
@@ -67,7 +70,7 @@ async function api(method, path, body) {
   try {
     response = await fetch(path, init);
   } catch {
-    return { ok: false, status: 0, data: { error: "无法连接到 devtest" } };
+    return { ok: false, status: 0, data: { error: t("无法连接到 devtest") } };
   }
   let data = null;
   try {
@@ -75,6 +78,9 @@ async function api(method, path, body) {
   } catch {
     data = { error: `HTTP ${response.status}` };
   }
+  // The server writes English; ``raw_error`` keeps its words for checks on them.
+  if (data && typeof data.error === "string") Object.assign(data, { raw_error: data.error, error: serverText(data.error) });
+  if (data && Array.isArray(data.problems)) data.problems = data.problems.map((p) => ({ ...p, message: serverText(p.message) }));
   return { ok: response.ok, status: response.status, data };
 }
 
@@ -114,14 +120,28 @@ function setWorkspaceProfiles(profiles) {
   storage.write("profile", selectedProfile);
   const bar = document.getElementById("workspace");
   bar.replaceChildren(
-    h("div", { class: "workspace-brand" }, h("strong", {}, "devtest"), h("span", {}, "故障注入代理")),
+    h("div", { class: "workspace-brand" }, h("strong", {}, "devtest"), h("span", {}, t("故障注入代理"))),
+    spacer(),
     profiles.length
-      ? h("label", { class: "workspace-picker" }, "当前代理", select(profiles.map((p) => p.name), selectedProfile, (name) => {
+      ? h("label", { class: "workspace-picker" }, t("当前代理"), select(profiles.map((p) => p.name), selectedProfile, (name) => {
           if (!route(name)) setWorkspaceProfiles(profilesInWorkspace);
         }))
-      : h("span", { class: "muted" }, "还没有代理"),
+      : h("span", { class: "muted" }, t("还没有代理")),
+    (languageBox = languagePicker()),
   );
 }
+
+// 日本語 / English / 中文: kept in this browser; the page reloads to draw every word again.
+function languagePicker() {
+  return select(LANGS, lang, (code) => {
+    if (code === lang || (life?.dirty() && !confirm(t("有未保存的修改，确定离开？")))) {
+      languageBox.value = lang;
+      return;
+    }
+    if (setLang(code)) location.reload();
+  }, { class: "language", "aria-label": "Language", title: "Language" });
+}
+let languageBox;
 
 function go(page, query = {}) {
   const params = new URLSearchParams(query).toString();
@@ -157,12 +177,12 @@ async function copy(text, button) {
     button.classList.add("done");
     setTimeout(() => button.classList.remove("done"), 1200);
   } catch {
-    notice("无法复制，请手动选择");
+    notice(t("无法复制，请手动选择"));
   }
 }
 
 function copyButton(get) {
-  const button = h("button", { type: "button" }, "复制");
+  const button = h("button", { type: "button" }, t("复制"));
   button.addEventListener("click", (event) => {
     event.stopPropagation();
     copy(get(), button);
@@ -270,15 +290,15 @@ async function profilesPage(main, life) {
 
   const list = h("div", { class: "list" });
   const form = h("div");
-  const newButton = h("button", { class: "primary", onclick: () => showCreate(true) }, "新建代理");
+  const newButton = h("button", { class: "primary", onclick: () => showCreate(true) }, t("新建代理"));
   main.append(
     h(
       "header",
       { class: "bar" },
-      h("h1", {}, "代理"),
+      h("h1", {}, t("代理")),
       spacer(),
-      h("a", { href: "/ca.pem", download: "devtest-ca.pem", title: "CA 证书 (PEM)" }, "CA .pem"),
-      h("a", { href: "/ca.cer", download: "devtest-ca.cer", title: "CA 证书 (Windows)" }, "CA .cer"),
+      h("a", { href: "/ca.pem", download: "devtest-ca.pem", title: t("CA 证书 (PEM)") }, "CA .pem"),
+      h("a", { href: "/ca.cer", download: "devtest-ca.cer", title: t("CA 证书 (Windows)") }, "CA .cer"),
       newButton,
     ),
     form,
@@ -303,7 +323,7 @@ async function profilesPage(main, life) {
     newButton.hidden = profiles.length === 0 && !creating;
     if (profiles.length === 0 && !creating) {
       rows.clear();
-      list.replaceChildren(h("div", { class: "empty" }, h("button", { class: "primary big", onclick: () => showCreate(true) }, "新建代理")));
+      list.replaceChildren(h("div", { class: "empty" }, h("button", { class: "primary big", onclick: () => showCreate(true) }, t("新建代理"))));
       return;
     }
     const names = new Set(profiles.map((p) => p.name));
@@ -326,7 +346,7 @@ async function profilesPage(main, life) {
   function toggle(name) {
     if (open.has(name)) {
       const editor = editors.get(name);
-      if (editor && editor.dirty && !confirm("有未保存的修改，确定收起？")) return;
+      if (editor && editor.dirty && !confirm(t("有未保存的修改，确定收起？"))) return;
       open.delete(name);
       editors.delete(name);
       editorBoxes.delete(name);
@@ -374,32 +394,32 @@ async function profilesPage(main, life) {
       "button",
       {
         class: live ? "stop" : "primary start",
-        title: live ? "停止" : "启动",
+        title: live ? t("停止") : t("启动"),
         disabled: busy || !p.valid,
         onclick: async (e) => {
           e.stopPropagation();
           await startStop(p, live);
         },
       },
-      state === "starting" ? "启动中…" : state === "stopping" ? "停止中…" : live ? "停止" : "启动",
+      state === "starting" ? t("启动中…") : state === "stopping" ? t("停止中…") : live ? t("停止") : t("启动"),
     );
     const current = p.name === selectedProfile;
     return [
       dot(state),
       h("strong", {}, p.name),
       h("span", { class: "muted mono" }, p.modes.map((m) => m.port).join(", ")),
-      h("span", { class: "muted" }, ({ running: "运行中", stopped: "未启动", exited: "已退出", starting: "启动中", stopping: "停止中" })[state] || state),
-      p.valid ? null : h("span", { class: "bad-text", title: "代理的 YAML 有错误" }, "⚠"),
+      h("span", { class: "muted" }, ({ running: t("运行中"), stopped: t("未启动"), exited: t("已退出"), starting: t("启动中"), stopping: t("停止中") })[state] || state),
+      p.valid ? null : h("span", { class: "bad-text", title: t("代理的 YAML 有错误") }, "⚠"),
       spacer(),
-      current ? h("span", { class: "current-badge" }, "当前") : h("button", {
+      current ? h("span", { class: "current-badge" }, t("当前")) : h("button", {
         type: "button",
         onclick: (e) => {
           e.stopPropagation();
           route(p.name);
         },
-      }, "设为当前"),
+      }, t("设为当前")),
       button,
-      h("button", { type: "button", "aria-expanded": String(isOpen) }, isOpen ? "收起 YAML" : "编辑 YAML"),
+      h("button", { type: "button", "aria-expanded": String(isOpen) }, isOpen ? t("收起 YAML") : t("编辑 YAML")),
     ];
   }
 
@@ -421,23 +441,23 @@ async function profilesPage(main, life) {
         ? `curl -o devtest-ca.pem ${location.origin}/ca.pem && curl -i -x ${endpoint} --cacert devtest-ca.pem https://example.com/`
         : `curl -i ${endpoint}/`;
       out.push(h("div", { class: "connection-mode" },
-        h("h3", {}, forward ? "正向代理 · 客户端代理地址" : "反向代理 · 客户端 Base URL"),
+        h("h3", {}, forward ? t("正向代理 · 客户端代理地址") : t("反向代理 · 客户端 Base URL")),
         h("div", { class: "bar" }, h("code", {}, endpoint), copyButton(() => endpoint)),
         forward
-          ? h("p", { class: "muted" }, "HTTP 可直接使用。测试 HTTPS 时，先下载 CA 证书（",
-            h("a", { href: "/ca.pem", download: "devtest-ca.pem" }, ".pem"), "，Windows 用 ",
+          ? h("p", { class: "muted" }, t("HTTP 可直接使用。测试 HTTPS 时，先下载 CA 证书（"),
+            h("a", { href: "/ca.pem", download: "devtest-ca.pem" }, ".pem"), t("，Windows 用 "),
             h("a", { href: "/ca.cer", download: "devtest-ca.cer" }, ".cer"),
-            "）并在系统或浏览器中信任；下方 curl 只在这一次调用里信任它。")
-          : h("p", { class: "muted" }, `转发到 ${mode.reverse}；客户端无需安装证书。`),
+            t("）并在系统或浏览器中信任；下方 curl 只在这一次调用里信任它。"))
+          : h("p", { class: "muted" }, t("转发到 {0}；客户端无需安装证书。", mode.reverse)),
         h("div", { class: "command" }, h("code", {}, command), copyButton(() => command)),
       ));
     }
     out.push(h("div", { class: "bar" },
-      p.rulesets.map((set) => h("button", { type: "button", onclick: () => go("rules", { set }) }, p.rulesets.length === 1 ? "规则" : `规则：${set}`)),
-      h("a", { href: "#/requests" }, "去请求页"),
+      p.rulesets.map((set) => h("button", { type: "button", onclick: () => go("rules", { set }) }, p.rulesets.length === 1 ? t("规则") : t("规则：{0}", set))),
+      h("a", { href: "#/requests" }, t("去请求页")),
     ));
     if (isOpen && p.command) out.push(h("details", {},
-      h("summary", {}, "容器内的启动命令"),
+      h("summary", {}, t("容器内的启动命令")),
       h("div", { class: "command" }, h("code", {}, p.command), copyButton(() => p.command)),
     ));
     return out;
@@ -447,7 +467,7 @@ async function profilesPage(main, life) {
     const editor = editors.get(name);
     const box = editorBoxes.get(name);
     if (!editor || editor.loading || !box) return;
-    const save = h("button", { class: "primary", disabled: !editor.dirty || editor.saving, onclick: () => saveProfile(name) }, "保存");
+    const save = h("button", { class: "primary", disabled: !editor.dirty || editor.saving, onclick: () => saveProfile(name) }, t("保存"));
     const area = h("textarea", {
       class: "yaml",
       spellcheck: "false",
@@ -465,9 +485,9 @@ async function profilesPage(main, life) {
       h(
         "div",
         { class: "bar" },
-        editor.restart ? h("span", { class: "warn-text", title: "需重启" }, "⟳") : null,
+        editor.restart ? h("span", { class: "warn-text", title: t("需重启") }, "⟳") : null,
         spacer(),
-        h("button", { class: "danger", onclick: () => remove(name) }, "删除"),
+        h("button", { class: "danger", onclick: () => remove(name) }, t("删除")),
         save,
       ),
     );
@@ -480,7 +500,7 @@ async function profilesPage(main, life) {
     if (!result.ok) {
       // Kept, so that status events do not ask again and repeat the error.
       editors.set(name, { failed: true });
-      editorBoxes.get(name)?.replaceChildren(h("p", { class: "muted" }, "读取失败，收起后重试"));
+      editorBoxes.get(name)?.replaceChildren(h("p", { class: "muted" }, t("读取失败，收起后重试")));
       return failed(result);
     }
     editors.set(name, { text: result.data.text, version: result.data.version, problems: result.data.problems, dirty: false, restart: false, saving: false });
@@ -515,16 +535,16 @@ async function profilesPage(main, life) {
     // Text typed while the save was on its way stays unsaved.
     Object.assign(editor, { version: result.data.version, problems: [], dirty: editor.text !== sent, restart: result.data.restart_needed });
     drawEditor(name);
-    notice("已保存", "ok");
+    notice(t("已保存"), "ok");
     load();
   }
 
   async function remove(name) {
     const editor = editors.get(name);
-    if (!confirm(`删除代理 ${name}？`)) return;
+    if (!confirm(t("删除代理 {0}？", name))) return;
     const result = await api("DELETE", `/api/profiles/${enc(name)}`, { version: editor?.version ?? null });
     if (life.ended) return;
-    if (result.status === 409 && /changed|removed/.test(result.data.error || "")) {
+    if (result.status === 409 && /changed|removed/.test(result.data.raw_error || "")) {
       return conflict(() => {
         editors.delete(name);
         editorBoxes.delete(name);
@@ -566,22 +586,22 @@ async function profilesPage(main, life) {
       return render();
     }
     let kind = "reverse";
-    const name = h("input", { "aria-label": "代理名称", class: "mono" });
-    const origins = h("textarea", { class: "mono", rows: 2, "aria-label": "真实服务的地址", placeholder: "https://api.mycompany.com" });
-    const originsBox = h("label", { class: "field wide" }, h("span", { class: "k" }, "真实服务的地址"), origins);
+    const name = h("input", { "aria-label": t("代理名称"), class: "mono" });
+    const origins = h("textarea", { class: "mono", rows: 2, "aria-label": t("真实服务的地址"), placeholder: "https://api.mycompany.com" });
+    const originsBox = h("label", { class: "field wide" }, h("span", { class: "k" }, t("真实服务的地址")), origins);
     const hint = h("p", { class: "muted" });
     const choices = h("div", { class: "segmented kinds", role: "radiogroup" });
     const plan = () => newProxyPlan(kind, origins.value, name.value, profiles.map((p) => p.name));
     const refresh = () => {
       const guess = newProxyPlan(kind, origins.value, "", profiles.map((p) => p.name));
-      name.placeholder = guess.name || "名称";
+      name.placeholder = guess.name || t("名称");
     };
     const pick = (value) => {
       kind = value;
       for (const button of choices.children) button.classList.toggle("on", button.dataset.kind === kind);
       originsBox.hidden = kind === "forward";
       hint.textContent = NEW_PROXY_KINDS.find((k) => k.kind === kind).hint +
-        (kind === "reverse" ? " 有两个服务时，每行一个。" : "");
+        (kind === "reverse" ? t(" 有两个服务时，每行一个。") : "");
       refresh();
     };
     choices.append(...NEW_PROXY_KINDS.map((k) => h("button", { type: "button", "data-kind": k.kind, onclick: () => pick(k.kind) }, k.label)));
@@ -600,19 +620,19 @@ async function profilesPage(main, life) {
       storage.write("profile", selectedProfile);
       open.add(result.data.name);
       showCreate(false);
-      notice(`已创建「${result.data.name}」并设为当前代理。点「启动」就能用了。`, "ok");
+      notice(t("已创建「{0}」并设为当前代理。点「启动」就能用了。", result.data.name), "ok");
       load();
     };
     form.replaceChildren(
       h(
         "form",
         { class: "panel create", onsubmit: submit },
-        h("h2", {}, "应用怎么连到代理？"),
+        h("h2", {}, t("应用怎么连到代理？")),
         choices,
         hint,
         originsBox,
-        h("label", { class: "field" }, h("span", { class: "k" }, "名称"), name),
-        h("div", { class: "bar" }, spacer(), h("button", { type: "button", onclick: () => showCreate(false) }, "取消"), h("button", { class: "primary", type: "submit" }, "创建")),
+        h("label", { class: "field" }, h("span", { class: "k" }, t("名称")), name),
+        h("div", { class: "bar" }, spacer(), h("button", { type: "button", onclick: () => showCreate(false) }, t("取消")), h("button", { class: "primary", type: "submit" }, t("创建"))),
       ),
     );
     pick(kind);
@@ -639,8 +659,8 @@ function sameStatus(a, b) {
 // The file changed elsewhere since it was read: offer to load the new one. Saying no keeps
 // the edits on screen, to copy before loading.
 function conflict(reload) {
-  if (confirm("文件已在别处修改。重新加载会丢掉这里的修改，现在重新加载？")) reload();
-  else notice("文件已在别处修改，保存前需要重新加载");
+  if (confirm(t("文件已在别处修改。重新加载会丢掉这里的修改，现在重新加载？"))) reload();
+  else notice(t("文件已在别处修改，保存前需要重新加载"));
 }
 
 // ---------------------------------------------------------------- 规则 (rules)
@@ -671,12 +691,12 @@ async function rulesPage(main, life) {
   const ownSets = () => sets.filter((s) => !life.profile || life.profile.rulesets.includes(s.name));
 
   function renderList() {
-    newInput = h("input", { placeholder: "新规则列表名", class: "small", "aria-label": "新规则列表名" });
+    newInput = h("input", { placeholder: t("新规则列表名"), class: "small", "aria-label": t("新规则列表名") });
     const create = async (e) => {
       e.preventDefault();
       const name = newInput.value.trim();
       if (!name) return newInput.focus();
-      if (current && current.dirty && !confirm("有未保存的修改，确定切换？")) return;
+      if (current && current.dirty && !confirm(t("有未保存的修改，确定切换？"))) return;
       const result = await api("POST", "/api/rulesets", { name });
       if (life.ended) return;
       if (!result.ok) return failed(result);
@@ -685,19 +705,19 @@ async function rulesPage(main, life) {
       openSet(name);
     };
     replace(footer,
-      h("summary", {}, "全部规则列表"),
+      h("summary", {}, t("全部规则列表")),
       h("ul", { class: "nav-list" }, sets.map((s) =>
         h("li", { class: current && current.name === s.name ? "active" : "", onclick: () => openSet(s.name) },
           h("span", {}, s.name), spacer(),
-          s.problems.length ? h("span", { class: "dot bad", title: "有错误" }) : h("span", { class: "muted" }, `${s.rules ?? 0} 条`),
+          s.problems.length ? h("span", { class: "dot bad", title: t("有错误") }) : h("span", { class: "muted" }, t("{0} 条", s.rules ?? 0)),
         ))),
-      h("form", { class: "bar", onsubmit: create }, newInput, h("button", { type: "submit" }, "新建规则列表")),
+      h("form", { class: "bar", onsubmit: create }, newInput, h("button", { type: "submit" }, t("新建规则列表"))),
     );
   }
 
   let opening = 0;
   async function openSet(name, { keepMode = false } = {}) {
-    if (current && current.dirty && !confirm("有未保存的修改，确定放弃？")) return;
+    if (current && current.dirty && !confirm(t("有未保存的修改，确定放弃？"))) return;
     const mine = ++opening;
     const [result, recent] = await Promise.all([api("GET", `/api/rulesets/${enc(name)}`), api("GET", "/api/requests?limit=500")]);
     if (life.ended || mine !== opening) return;
@@ -735,28 +755,28 @@ async function rulesPage(main, life) {
     const own = ownSets().map((s) => s.name);
     if (own.length <= 1 && own.includes(current.name)) return null;
     const names = [...new Set([current.name, ...own])];
-    return select(names, current.name, (name) => openSet(name), { "aria-label": "规则列表" });
+    return select(names, current.name, (name) => openSet(name), { "aria-label": t("规则列表") });
   }
 
   function renderEditor() {
     if (!current) {
       editor.replaceChildren(h("div", { class: "panel empty-state" },
-        h("h2", {}, "规则"),
-        h("p", {}, life.profile && !life.profile.rulesets.length ? "这个代理还没有规则列表。请在代理页的「编辑 YAML」里添加 rulesets。" : "在页底的「全部规则列表」里选一个，或在请求页从请求创建规则。"),
-        h("a", { href: "#/requests" }, "打开请求页"),
+        h("h2", {}, t("规则")),
+        h("p", {}, life.profile && !life.profile.rulesets.length ? t("这个代理还没有规则列表。请在代理页的「编辑 YAML」里添加 rulesets。") : t("在页底的「全部规则列表」里选一个，或在请求页从请求创建规则。")),
+        h("a", { href: "#/requests" }, t("打开请求页")),
       ));
       return;
     }
-    saveButton = h("button", { class: "primary", disabled: !current.dirty || current.saving, onclick: save }, "保存");
+    saveButton = h("button", { class: "primary", disabled: !current.dirty || current.saving, onclick: save }, t("保存"));
     const toggle = h(
       "div",
       { class: "segmented" },
-      h("button", { class: current.mode === "form" ? "on" : "", onclick: () => switchMode("form") }, "表单"),
+      h("button", { class: current.mode === "form" ? "on" : "", onclick: () => switchMode("form") }, t("表单")),
       h("button", { class: current.mode === "yaml" ? "on" : "", onclick: () => switchMode("yaml") }, "YAML"),
     );
     const body = current.mode === "form" ? formView() : yamlView();
     replace(editor,
-      h("header", { class: "bar" }, h("h2", {}, "规则"), setPicker(), toggle, spacer(), h("button", { class: "danger", onclick: removeSet }, "删除规则列表"), saveButton),
+      h("header", { class: "bar" }, h("h2", {}, t("规则")), setPicker(), toggle, spacer(), h("button", { class: "danger", onclick: removeSet }, t("删除规则列表")), saveButton),
       problemsList(current.problems, current.mode === "yaml" ? jumpToLine : null, `rules/${current.name}.yaml`),
       body,
     );
@@ -768,7 +788,7 @@ async function rulesPage(main, life) {
     if (mode === cur.mode) return;
     if (mode === "yaml") {
       if (cur.formTouched) {
-        if (/(^|\s)#/m.test(cur.text) && !confirm("表单的修改写成 YAML 时会去掉注释，继续？")) return;
+        if (/(^|\s)#/m.test(cur.text) && !confirm(t("表单的修改写成 YAML 时会去掉注释，继续？"))) return;
         const result = await api("POST", `/api/rulesets/${enc(cur.name)}/check`, { data: cur.data });
         if (life.ended || current !== cur) return;
         if (!result.ok) return failed(result);
@@ -796,7 +816,7 @@ async function rulesPage(main, life) {
     // The text keeps comments and layout; the form's data is written out afresh, so send it
     // only when the form was edited.
     const asData = current.mode === "form" && current.formTouched;
-    if (asData && /(^|\s)#/m.test(current.text) && !confirm("从表单保存会去掉 YAML 里的注释，继续？")) return;
+    if (asData && /(^|\s)#/m.test(current.text) && !confirm(t("从表单保存会去掉 YAML 里的注释，继续？"))) return;
     const body = asData ? { data: current.data, version: current.version } : { text: current.text, version: current.version };
     const saving = current;
     const edits = current.edits;
@@ -829,7 +849,7 @@ async function rulesPage(main, life) {
       return failed(result);
     }
     const bad = result.data.reloaded.filter((r) => !r.ok);
-    notice(bad.length ? `已保存，${bad.map((r) => r.profile).join(", ")} 重新加载失败` : "已保存", bad.length ? "error" : "ok");
+    notice(bad.length ? t("已保存，{0} 重新加载失败", bad.map((r) => r.profile).join(", ")) : t("已保存"), bad.length ? "error" : "ok");
     if (current.edits !== edits) {
       // Edits made while the save was on its way stay unsaved, on top of the saved version.
       current.version = result.data.version;
@@ -842,7 +862,7 @@ async function rulesPage(main, life) {
   }
 
   async function removeSet() {
-    if (!confirm(`删除规则列表 ${current.name}？`)) return;
+    if (!confirm(t("删除规则列表 {0}？", current.name))) return;
     const result = await api("DELETE", `/api/rulesets/${enc(current.name)}`, { version: current.version });
     if (life.ended) return;
     if (!result.ok) return failed(result);
@@ -908,7 +928,7 @@ async function rulesPage(main, life) {
       "div",
       { class: "form" },
       data.rules.map((rule, i) => ruleCard(rule, i)),
-      h("button", { class: "add-rule", onclick: addRule }, "+ 规则"),
+      h("button", { class: "add-rule", onclick: addRule }, t("+ 规则")),
     );
   }
 
@@ -950,7 +970,7 @@ async function rulesPage(main, life) {
           oninput: (e) => { const t = e.target.value.trim(); const v = empty(t); set(v !== null ? v : /^\d+(\.\d+)?$/.test(t) ? Number(t) : t); } });
         break;
       case "choice":
-        control = select([...(spec.optional && value === undefined ? [["", "默认"]] : []), ...spec.choices.map(([v, label]) => [String(v), label])],
+        control = select([...(spec.optional && value === undefined ? [["", t("默认")]] : []), ...spec.choices.map(([v, label]) => [String(v), label])],
           value === undefined ? "" : String(value),
           (v) => { const found = spec.choices.find(([c]) => String(c) === v); set(found ? found[0] : undefined); if (spec.redraw) renderEditor(); });
         break;
@@ -966,7 +986,7 @@ async function rulesPage(main, life) {
           : spec.type === "map" ? (isPlainObject(value) ? Object.entries(value).map(([k, v]) => `${k}: ${formatValue(v)}`).join("\n") : formatValue(value))
           : value === undefined ? "" : JSON.stringify(value, null, 2);
         control = h("textarea", { class: "mono", rows: Math.min(8, Math.max(2, String(text).split("\n").length + 1)), value: text,
-          placeholder: spec.type === "map" ? "名称: 值" : spec.type === "lines" ? "每行一个" : "",
+          placeholder: spec.type === "map" ? t("名称: 值") : spec.type === "lines" ? t("每行一个") : "",
           oninput: (e) => {
             const raw = e.target.value;
             const parsed = parseField(spec.type, raw);
@@ -980,7 +1000,7 @@ async function rulesPage(main, life) {
           oninput: (e) => { const t = e.target.value.trim(); set(t ? t.split(/[,\s]+/).filter(Boolean).map((p) => (/^\d+$/.test(p) ? Number(p) : p)) : undefined); } });
         break;
       case "statuses":
-        control = h("input", { class: "small", value: Array.isArray(value) ? value.join(", ") : formatValue(value), placeholder: "5xx 或 500, 502",
+        control = h("input", { class: "small", value: Array.isArray(value) ? value.join(", ") : formatValue(value), placeholder: t("5xx 或 500, 502"),
           oninput: (e) => {
             const items = e.target.value.split(/[,\s]+/).filter(Boolean).map((p) => (/^\d+$/.test(p) ? Number(p) : p));
             set(items.length === 0 ? undefined : items.length === 1 ? items[0] : items);
@@ -993,7 +1013,7 @@ async function rulesPage(main, life) {
         control = h("input", { value: formatValue(value), oninput: (e) => set(parseValue(e.target.value)) });
     }
     const remove = spec.optional || spec.removable
-      ? h("button", { type: "button", class: "icon x", title: `去掉${spec.label}`, onclick: () => (delete obj[key], onChange(), renderEditor()) }, "×")
+      ? h("button", { type: "button", class: "icon x", title: t("去掉{0}", spec.label), onclick: () => (delete obj[key], onChange(), renderEditor()) }, "×")
       : null;
     return h("label", { class: `field ${spec.type === "map" || spec.type === "json" || spec.type === "multiline" || spec.type === "lines" ? "wide" : ""}`, "data-path": where },
       h("span", { class: "k" }, spec.label), control, spec.unit ? h("span", { class: "unit" }, spec.unit) : null, remove);
@@ -1027,22 +1047,22 @@ async function rulesPage(main, life) {
     const head = h(
       "div",
       { class: "card-head" },
-      h("label", { class: "switch", title: enabled ? "已启用" : "已停用" }, h("input", { type: "checkbox", checked: enabled, onchange: (e) => (set("enabled", e.target.checked ? undefined : false), renderEditor()) }), h("span", {})),
-      h("input", { class: "id", value: rule.id ?? "", "aria-label": "规则名", "data-path": pathKey([...base, "id"]), oninput: (e) => set("id", e.target.value) }),
+      h("label", { class: "switch", title: enabled ? t("已启用") : t("已停用") }, h("input", { type: "checkbox", checked: enabled, onchange: (e) => (set("enabled", e.target.checked ? undefined : false), renderEditor()) }), h("span", {})),
+      h("input", { class: "id", value: rule.id ?? "", "aria-label": t("规则名"), "data-path": pathKey([...base, "id"]), oninput: (e) => set("id", e.target.value) }),
       summary,
-      shadowed ? h("span", { class: "warn-text shadowed" }, "不会生效：最近的请求被前面的规则拦下") : null,
+      shadowed ? h("span", { class: "warn-text shadowed" }, t("不会生效：最近的请求被前面的规则拦下")) : null,
       spacer(),
-      h("button", { type: "button", class: "icon", title: closed ? "展开" : "收起", "aria-expanded": String(!closed), onclick: () => (closed ? collapsed.delete(rule) : collapsed.add(rule), renderEditor()) }, closed ? "▸" : "▾"),
-      h("button", { type: "button", class: "icon", title: "删除规则", onclick: () => (current.data.rules.splice(i, 1), changed(), renderEditor()) }, "×"),
+      h("button", { type: "button", class: "icon", title: closed ? t("展开") : t("收起"), "aria-expanded": String(!closed), onclick: () => (closed ? collapsed.delete(rule) : collapsed.add(rule), renderEditor()) }, closed ? "▸" : "▾"),
+      h("button", { type: "button", class: "icon", title: t("删除规则"), onclick: () => (current.data.rules.splice(i, 1), changed(), renderEditor()) }, "×"),
     );
     return h(
       "div",
       { class: `card ${enabled ? "" : "disabled"} ${closed ? "closed" : ""}`, "data-path": pathKey(base) },
       head,
       closed ? null : h("div", { class: "card-body" },
-        h("div", { class: "match-col" }, h("h3", {}, "哪些请求"), matchView(rule, base, edited)),
-        h("div", { class: "when-col" }, h("h3", {}, "什么时候"), whenView(rule, base, edited)),
-        h("div", { class: "seq-col" }, h("h3", {}, "做什么"), sequenceView(rule, base, edited)),
+        h("div", { class: "match-col" }, h("h3", {}, t("哪些请求")), matchView(rule, base, edited)),
+        h("div", { class: "when-col" }, h("h3", {}, t("什么时候")), whenView(rule, base, edited)),
+        h("div", { class: "seq-col" }, h("h3", {}, t("做什么")), sequenceView(rule, base, edited)),
       ),
       closed ? null : moreView(rule, base, edited),
     );
@@ -1061,7 +1081,7 @@ async function rulesPage(main, life) {
     const box = h("div", { class: "match" });
     conditions.forEach((condition, k) => {
       const path = many ? [...base, "match", k] : [...base, "match"];
-      if (k > 0) box.append(h("div", { class: "or" }, "或"));
+      if (k > 0) box.append(h("div", { class: "or" }, t("或")));
       if (!condition || typeof condition !== "object" || Array.isArray(condition)) {
         box.append(h("div", { class: "condition", "data-path": pathKey(path) }, h("span", { class: "mono" }, formatValue(condition))));
         return;
@@ -1076,11 +1096,11 @@ async function rulesPage(main, life) {
         pathField(condition, path, keep),
         conditionFields(rule, condition, path, keep),
         conditions.length > 1
-          ? h("button", { type: "button", class: "link", onclick: () => (write(conditions.filter((_, j) => j !== k)), renderEditor()) }, "删除这一组")
+          ? h("button", { type: "button", class: "link", onclick: () => (write(conditions.filter((_, j) => j !== k)), renderEditor()) }, t("删除这一组"))
           : null,
       ));
     });
-    box.append(h("button", { type: "button", class: "link", onclick: () => (write([...conditions, {}]), renderEditor()) }, "+ 或"));
+    box.append(h("button", { type: "button", class: "link", onclick: () => (write([...conditions, {}]), renderEditor()) }, t("+ 或")));
     return box;
   }
 
@@ -1088,21 +1108,21 @@ async function rulesPage(main, life) {
     const chosen = Array.isArray(condition.methods) ? condition.methods.map((m) => String(m).toUpperCase()) : [];
     const all = [...new Set([...METHODS, ...chosen])];
     return h("div", { class: "field methods", "data-path": pathKey([...path, "methods"]) },
-      h("span", { class: "k" }, "方法"),
+      h("span", { class: "k" }, t("方法")),
       all.map((m) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: chosen.includes(m), onchange: (e) => {
         const next = all.filter((x) => (x === m ? e.target.checked : chosen.includes(x)));
         if (next.length) condition.methods = next;
         else delete condition.methods;
         keep();
       } }), m)),
-      chosen.length ? null : h("span", { class: "muted" }, "（不选为全部）"));
+      chosen.length ? null : h("span", { class: "muted" }, t("（不选为全部）")));
   }
 
   function pathField(condition, path, keep) {
     const now = pathOf({ path: condition.path, path_regex: condition.path_regex }) ?? { kind: "regex", path: String(condition.path_regex ?? condition.path ?? "") };
-    const input = h("input", { value: now.path, placeholder: "/v1/orders", hidden: now.kind === "any", "aria-label": "路径",
+    const input = h("input", { value: now.path, placeholder: "/v1/orders", hidden: now.kind === "any", "aria-label": t("路径"),
       "data-path": pathKey([...path, now.kind === "regex" ? "path_regex" : "path"]) });
-    const kind = select(PATH_KINDS, now.kind, () => (write(), renderEditor()), { "aria-label": "路径怎么比" });
+    const kind = select(PATH_KINDS, now.kind, () => (write(), renderEditor()), { "aria-label": t("路径怎么比") });
     function write() {
       delete condition.path;
       delete condition.path_regex;
@@ -1114,7 +1134,7 @@ async function rulesPage(main, life) {
       keep();
     }
     input.addEventListener("input", write);
-    return h("div", { class: "field path", "data-path": pathKey([...path, now.kind === "regex" ? "path_regex" : "path"]) }, h("span", { class: "k" }, "路径"), kind, input);
+    return h("div", { class: "field path", "data-path": pathKey([...path, now.kind === "regex" ? "path_regex" : "path"]) }, h("span", { class: "k" }, t("路径")), kind, input);
   }
 
   function conditionFields(rule, condition, path, keep) {
@@ -1139,7 +1159,7 @@ async function rulesPage(main, life) {
     for (const key of Object.keys(condition).filter((k) => !known.has(k))) rows.push(field(condition, key, { label: key, type: "raw", removable: true }, path, keep));
     return [
       ...rows,
-      adder("+ 条件", offered.map((s) => [s.key, s.label]), (key) => {
+      adder(t("+ 条件"), offered.map((s) => [s.key, s.label]), (key) => {
         const spec = CONDITION_FIELDS.find((s) => s.key === key);
         const start = { text: "", ports: [], map: {}, body: { contains: "" }, statuses: "5xx", preset: presets("match")[0] }[spec.type];
         if (key.startsWith("response.")) {
@@ -1162,12 +1182,12 @@ async function rulesPage(main, life) {
       obj[key] = { [next]: next === "json" ? {} : typeof old === "string" ? old : "" };
       onChange();
       renderEditor();
-    }, { "aria-label": `${spec.label}怎么比` });
+    }, { "aria-label": t("{0}怎么比", spec.label) });
     const inner = now === "json"
       ? field(value, "json", { label: "", type: "map" }, [...path, key], onChange)
       : h("input", { value: value[now] ?? "", "aria-label": spec.label, oninput: (e) => ((obj[key] = { [now]: e.target.value }), onChange()) });
     return h("div", { class: "field wide", "data-path": pathKey([...path, key]) }, h("span", { class: "k" }, spec.label), kind, inner,
-      h("button", { type: "button", class: "icon x", title: `去掉${spec.label}`, onclick: () => (delete obj[key], onChange(), renderEditor()) }, "×"));
+      h("button", { type: "button", class: "icon x", title: t("去掉{0}", spec.label), onclick: () => (delete obj[key], onChange(), renderEditor()) }, "×"));
   }
 
   // ---- 什么时候
@@ -1183,22 +1203,22 @@ async function rulesPage(main, life) {
     const rows = TRIGGER_FIELDS.map((spec) => field(trigger, spec.key, { ...spec, optional: true }, path, keep));
     const window = isPlainObject(trigger.window) ? trigger.window : null;
     const windowKind = !window ? "" : "cycle" in window ? "cycle" : "fail_for";
-    const pick = select([["", "不限时间"], ["fail_for", "只在最初一段时间"], ["cycle", "开一段、关一段，循环"]], windowKind, (v) => {
+    const pick = select([["", t("不限时间")], ["fail_for", t("只在最初一段时间")], ["cycle", t("开一段、关一段，循环")]], windowKind, (v) => {
       if (!v) delete trigger.window;
       else trigger.window = v === "cycle" ? { cycle: { on: 10, off: 20 } } : { fail_for: 30 };
       keep();
       renderEditor();
-    }, { "aria-label": "时间段" });
-    const windowRow = h("div", { class: "field wide", "data-path": pathKey([...path, "window"]) }, h("span", { class: "k" }, "时间段"), pick,
-      windowKind === "fail_for" ? field(window, "fail_for", { label: "最初", ...{ type: "duration", unit: "秒" } }, [...path, "window"], keep) : null,
+    }, { "aria-label": t("时间段") });
+    const windowRow = h("div", { class: "field wide", "data-path": pathKey([...path, "window"]) }, h("span", { class: "k" }, t("时间段")), pick,
+      windowKind === "fail_for" ? field(window, "fail_for", { label: t("最初"), ...{ type: "duration", unit: t("秒") } }, [...path, "window"], keep) : null,
       windowKind === "cycle" && isPlainObject(window.cycle) ? [
-        field(window.cycle, "on", { label: "开", type: "duration", unit: "秒" }, [...path, "window", "cycle"], keep),
-        field(window.cycle, "off", { label: "关", type: "duration", unit: "秒" }, [...path, "window", "cycle"], keep),
+        field(window.cycle, "on", { label: t("开"), type: "duration", unit: t("秒") }, [...path, "window", "cycle"], keep),
+        field(window.cycle, "off", { label: t("关"), type: "duration", unit: t("秒") }, [...path, "window", "cycle"], keep),
       ] : null);
     const known = new Set([...TRIGGER_FIELDS.map((s) => s.key), "window"]);
     const others = Object.keys(trigger).filter((k) => !known.has(k)).map((key) => field(trigger, key, { label: key, type: "raw", removable: true }, path, keep));
     return h("div", { class: "trigger", "data-path": pathKey(path) }, rows, windowRow, others,
-      Object.keys(trigger).length ? null : h("p", { class: "muted" }, "空着表示每次匹配都按步骤注入。"));
+      Object.keys(trigger).length ? null : h("p", { class: "muted" }, t("空着表示每次匹配都按步骤注入。")));
   }
 
   // ---- 做什么
@@ -1224,16 +1244,16 @@ async function rulesPage(main, life) {
       const path = [...base, "sequence", j];
       row.append(h("div", { class: "step", "data-path": pathKey(path) },
         h("div", { class: "step-head" },
-          h("strong", {}, `第 ${j + 1} 步`), spacer(),
-          h("button", { class: "icon", type: "button", "data-move": "up", title: "上移步骤", disabled: j === 0, onclick: () => moveStep(j, j - 1) }, "↑"),
-          h("button", { class: "icon", type: "button", "data-move": "down", title: "下移步骤", disabled: j === steps.length - 1, onclick: () => moveStep(j, j + 1) }, "↓"),
-          h("button", { class: "icon x", type: "button", title: "删除步骤", onclick: () => (steps.splice(j, 1), keep(), renderEditor()) }, "×")),
+          h("strong", {}, t("第 {0} 步", j + 1)), spacer(),
+          h("button", { class: "icon", type: "button", "data-move": "up", title: t("上移步骤"), disabled: j === 0, onclick: () => moveStep(j, j - 1) }, "↑"),
+          h("button", { class: "icon", type: "button", "data-move": "down", title: t("下移步骤"), disabled: j === steps.length - 1, onclick: () => moveStep(j, j + 1) }, "↓"),
+          h("button", { class: "icon x", type: "button", title: t("删除步骤"), onclick: () => (steps.splice(j, 1), keep(), renderEditor()) }, "×")),
         stepBody(steps, j, path, keep)));
     });
-    row.append(h("button", { type: "button", class: "step add", title: "添加步骤", onclick: () => (steps.push({ action: "respond", status: 503 }), keep(), renderEditor()) }, "+ 步骤"));
+    row.append(h("button", { type: "button", class: "step add", title: t("添加步骤"), onclick: () => (steps.push({ action: "respond", status: 503 }), keep(), renderEditor()) }, t("+ 步骤")));
     return h("div", {}, row,
       h("div", { class: "after field", "data-path": pathKey([...base, "after_sequence"]) },
-        h("span", { class: "k" }, "步骤走完后"),
+        h("span", { class: "k" }, t("步骤走完后")),
         select(AFTER_CHOICES, rule.after_sequence || "passthrough", (v) => {
           if (v === "passthrough") delete rule.after_sequence;
           else rule.after_sequence = v;
@@ -1245,12 +1265,12 @@ async function rulesPage(main, life) {
   function stepBody(steps, j, path, keep) {
     const step = steps[j];
     if (!step || typeof step !== "object") return h("span", { class: "mono" }, formatValue(step));
-    const repeat = field(step, "repeat", { label: "重复", type: "number", integer: true, min: 1, unit: "次", optional: true }, path, keep);
+    const repeat = field(step, "repeat", { label: t("重复"), type: "number", integer: true, min: 1, unit: t("次"), optional: true }, path, keep);
     if (Array.isArray(step.actions)) {
       return h("div", {},
         step.actions.map((a, k) => h("div", { class: "sub-action", "data-path": pathKey([...path, "actions", k]) },
           actionEditor(step.actions, k, [...path, "actions", k], keep),
-          h("button", { class: "icon x", type: "button", title: "去掉这一项", onclick: () => {
+          h("button", { class: "icon x", type: "button", title: t("去掉这一项"), onclick: () => {
             step.actions.splice(k, 1);
             // One action left: it is a plain step again.
             if (step.actions.length === 1) steps[j] = { ...step.actions[0], ...(step.repeat !== undefined ? { repeat: step.repeat } : {}) };
@@ -1268,7 +1288,7 @@ async function rulesPage(main, life) {
       }),
       repeat);
     function stack(add) {
-      return h("button", { type: "button", class: "link", onclick: () => (add(), keep(), renderEditor()) }, "+ 叠加");
+      return h("button", { type: "button", class: "link", onclick: () => (add(), keep(), renderEditor()) }, t("+ 叠加"));
     }
   }
 
@@ -1279,7 +1299,7 @@ async function rulesPage(main, life) {
     const chosen = typeof action.use === "string" ? `use:${action.use}` : String(action.action ?? "");
     const known = Object.keys(ACTION_SPECS);
     const actionPresets = presets("action");
-    const kind = h("select", { class: "action", "aria-label": "故障", "data-path": pathKey([...path, typeof action.use === "string" ? "use" : "action"]), value: chosen,
+    const kind = h("select", { class: "action", "aria-label": t("故障"), "data-path": pathKey([...path, typeof action.use === "string" ? "use" : "action"]), value: chosen,
       onchange: (e) => {
         const v = e.target.value;
         const repeat = keepRepeat && action.repeat !== undefined ? { repeat: action.repeat } : {};
@@ -1287,9 +1307,9 @@ async function rulesPage(main, life) {
         keep();
         renderEditor();
       } },
-      h("optgroup", { label: "故障" }, [...(known.includes(chosen) || chosen.startsWith("use:") ? [] : [chosen]), ...known].map((key) => h("option", { value: key }, ACTION_SPECS[key]?.label ?? key))),
+      h("optgroup", { label: t("故障") }, [...(known.includes(chosen) || chosen.startsWith("use:") ? [] : [chosen]), ...known].map((key) => h("option", { value: key }, ACTION_SPECS[key]?.label ?? key))),
       actionPresets.length || chosen.startsWith("use:")
-        ? h("optgroup", { label: "预设" }, [...new Set([...(chosen.startsWith("use:") ? [chosen.slice(4)] : []), ...actionPresets])].map((u) => h("option", { value: `use:${u}` }, presetName(u))))
+        ? h("optgroup", { label: t("预设") }, [...new Set([...(chosen.startsWith("use:") ? [chosen.slice(4)] : []), ...actionPresets])].map((u) => h("option", { value: `use:${u}` }, presetName(u))))
         : null);
     if (typeof action.use === "string") return h("div", { class: "action-row" }, kind);
     const spec = ACTION_SPECS[action.action];
@@ -1303,7 +1323,7 @@ async function rulesPage(main, life) {
     return h("div", { class: "action-row" }, kind,
       visible.map((f) => field(action, f.key, { ...f, redraw: f.key === "kind" }, path, keep)),
       Object.keys(action).filter((key) => !known2.has(key)).map((key) => field(action, key, { label: key, type: "raw", removable: true }, path, keep)),
-      adder("+ 参数", missing.map((f) => [f.key, f.label + (f.unit ? `（${f.unit}）` : "")]), (key) => {
+      adder(t("+ 参数"), missing.map((f) => [f.key, f.label + (f.unit ? t("（{0}）", f.unit) : "")]), (key) => {
         const f = spec.fields.find((x) => x.key === key);
         action[key] = f.def !== undefined ? structuredClone(f.def) : { number: 0, duration: 1, text: "", multiline: "", map: {}, json: {}, lines: [], bool: true }[f.type] ?? "";
         if (f.type === "choice" && action[key] === "") action[key] = f.choices[0][0];
@@ -1317,29 +1337,29 @@ async function rulesPage(main, life) {
   function moreView(rule, base, edited) {
     const scope = typeof rule.scope === "string" ? rule.scope : "global";
     const scopeKind = scope.startsWith("header:") ? "header" : scope === "client_ip" ? "client_ip" : scope === "global" ? "global" : "other";
-    const header = h("input", { class: "small", value: scopeKind === "header" ? scope.slice(7) : "", placeholder: "X-Test-Id", hidden: scopeKind !== "header", "aria-label": "请求头名称",
+    const header = h("input", { class: "small", value: scopeKind === "header" ? scope.slice(7) : "", placeholder: "X-Test-Id", hidden: scopeKind !== "header", "aria-label": t("请求头名称"),
       oninput: (e) => ((rule.scope = `header:${e.target.value.trim()}`), edited()) });
-    const scopePick = select([["global", "全部请求一起计数"], ["header", "按请求头分开计数"], ["client_ip", "按客户端 IP 分开计数"], ...(scopeKind === "other" ? [["other", scope]] : [])], scopeKind, (v) => {
+    const scopePick = select([["global", t("全部请求一起计数")], ["header", t("按请求头分开计数")], ["client_ip", t("按客户端 IP 分开计数")], ...(scopeKind === "other" ? [["other", scope]] : [])], scopeKind, (v) => {
       if (v === "global") delete rule.scope;
       else if (v === "client_ip") rule.scope = "client_ip";
       else if (v === "header") rule.scope = "header:X-Test-Id";
       edited();
       renderEditor();
-    }, { "aria-label": "按谁计数" });
+    }, { "aria-label": t("按谁计数") });
     const combos = presets("combo");
     return h("details", { class: "more", open: rule.phase === "response" || scopeKind !== "global" || typeof rule.use === "string" ? true : undefined },
-      h("summary", {}, "更多选项"),
-      h("div", { class: "field", "data-path": pathKey([...base, "scope"]) }, h("span", { class: "k" }, "按谁计数"), scopePick, header),
+      h("summary", {}, t("更多选项")),
+      h("div", { class: "field", "data-path": pathKey([...base, "scope"]) }, h("span", { class: "k" }, t("按谁计数")), scopePick, header),
       h("label", { class: "field", "data-path": pathKey([...base, "phase"]) },
         h("input", { type: "checkbox", checked: rule.phase === "response", onchange: (e) => {
           if (e.target.checked) rule.phase = "response";
           else delete rule.phase;
           edited();
           renderEditor();
-        } }), "在响应后注入"),
+        } }), t("在响应后注入")),
       combos.length || typeof rule.use === "string"
-        ? h("div", { class: "field", "data-path": pathKey([...base, "use"]) }, h("span", { class: "k" }, "组合预设"),
-          select([["", "不用"], ...[...new Set([...(typeof rule.use === "string" ? [rule.use] : []), ...combos])].map((u) => [u, presetName(u)])], rule.use ?? "", (v) => {
+        ? h("div", { class: "field", "data-path": pathKey([...base, "use"]) }, h("span", { class: "k" }, t("组合预设")),
+          select([["", t("不用")], ...[...new Set([...(typeof rule.use === "string" ? [rule.use] : []), ...combos])].map((u) => [u, presetName(u)])], rule.use ?? "", (v) => {
             if (v) rule.use = v;
             else delete rule.use;
             edited();
@@ -1394,7 +1414,7 @@ function problemsList(problems, onLine, file) {
 
 // ---------------------------------------------------------------- 片段库 (snippets)
 
-const KIND_TITLE = { match: "匹配", action: "故障", combo: "组合" };
+const KIND_TITLE = { match: t("匹配"), action: t("故障"), combo: t("组合") };
 
 async function snippetsPage(main, life) {
   let lists = { match: [], action: [], combo: [] };
@@ -1402,7 +1422,7 @@ async function snippetsPage(main, life) {
   const columns = h("div", { class: "columns" });
   const detail = h("div", { class: "detail" });
   // The fault addon's own source, read-only (the former 脚本 page).
-  const sources = h("details", { class: "sources" }, h("summary", {}, "查看插件原文"));
+  const sources = h("details", { class: "sources" }, h("summary", {}, t("查看插件原文")));
   sources.addEventListener("toggle", async () => {
     if (!sources.open || sources.dataset.loaded) return;
     sources.dataset.loaded = "1";
@@ -1416,7 +1436,7 @@ async function snippetsPage(main, life) {
       sources.append(h("header", { class: "bar" }, h("h3", { class: "mono" }, id), spacer(), copyButton(() => script.data.text)), codeBlock(script.data.text, id.endsWith(".py") ? "python" : "yaml"));
     }
   });
-  main.append(h("header", { class: "bar" }, h("h1", {}, "预设")), columns, detail, sources);
+  main.append(h("header", { class: "bar" }, h("h1", {}, t("预设"))), columns, detail, sources);
   life.dirty = () => Boolean(open && open.dirty);
 
   async function load() {
@@ -1443,7 +1463,7 @@ async function snippetsPage(main, life) {
                 { class: open && open.kind === kind && open.name === s.name ? "active" : "", onclick: () => show(kind, s.name) },
                 h("span", { class: `chip ${kind}` }, s.name),
                 spacer(),
-                s.source === "user" ? h("span", { class: "dot user", title: s.replaces_builtin ? "自定义（覆盖内置）" : "自定义" }) : null,
+                s.source === "user" ? h("span", { class: "dot user", title: s.replaces_builtin ? t("自定义（覆盖内置）") : t("自定义") }) : null,
               ),
             ),
           ),
@@ -1453,7 +1473,7 @@ async function snippetsPage(main, life) {
   }
 
   async function show(kind, name, { force = false } = {}) {
-    if (!force && open && open.dirty && !confirm("有未保存的修改，确定放弃？")) return;
+    if (!force && open && open.dirty && !confirm(t("有未保存的修改，确定放弃？"))) return;
     const result = await api("GET", `/api/snippets/${kind}/${enc(name)}`);
     if (life.ended) return;
     if (!result.ok) return failed(result);
@@ -1478,12 +1498,12 @@ async function snippetsPage(main, life) {
           },
         })
       : codeBlock(open.text, "yaml");
-    const saveButton = h("button", { class: "primary", disabled: !open.dirty || open.saving, onclick: save }, "保存");
+    const saveButton = h("button", { class: "primary", disabled: !open.dirty || open.saving, onclick: save }, t("保存"));
     replace(detail,
       h(
         "div",
         { class: "panel" },
-        h("header", { class: "bar" }, h("h2", {}, `${KIND_TITLE[open.kind]} · ${open.name}`), spacer(), h("button", { onclick: duplicate }, "复制为新预设"), user ? h("button", { class: "danger", onclick: remove }, "删除") : null, user ? saveButton : null),
+        h("header", { class: "bar" }, h("h2", {}, `${KIND_TITLE[open.kind]} · ${open.name}`), spacer(), h("button", { onclick: duplicate }, t("复制为新预设")), user ? h("button", { class: "danger", onclick: remove }, t("删除")) : null, user ? saveButton : null),
         h("p", { class: "summary" }, presetText(open.kind, open.data)),
         problemsList(open.problems),
         body,
@@ -1507,7 +1527,7 @@ async function snippetsPage(main, life) {
     }
     if (result.status === 409) return conflict(() => show(saving.kind, saving.name, { force: true }));
     if (!result.ok) return failed(result);
-    notice("已保存", "ok");
+    notice(t("已保存"), "ok");
     if (open.text !== sent) {
       // Text typed while the save was on its way stays unsaved.
       open.version = result.data.version;
@@ -1520,7 +1540,7 @@ async function snippetsPage(main, life) {
 
   async function duplicate() {
     const source = open;
-    const name = (prompt("新预设名称", `${source.name}-copy`) || "").trim();
+    const name = (prompt(t("新预设名称"), `${source.name}-copy`) || "").trim();
     if (!name) return;
     const result = await api("PUT", `/api/snippets/${source.kind}/${enc(name)}`, { text: source.text, version: null });
     if (life.ended) return;
@@ -1531,14 +1551,14 @@ async function snippetsPage(main, life) {
   }
 
   async function remove() {
-    if (!confirm(`删除预设 ${KIND_TITLE[open.kind]} · ${open.name}？`)) return;
+    if (!confirm(t("删除预设 {0} · {1}？", KIND_TITLE[open.kind], open.name))) return;
     const result = await api("DELETE", `/api/snippets/${open.kind}/${enc(open.name)}`, { version: open.version });
     if (life.ended) return;
     if (result.status === 422) {
       open.problems = result.data.problems;
       return renderDetail();
     }
-    if (result.status === 409 && /changed|removed/.test(result.data.error || "")) {
+    if (result.status === 409 && /changed|removed/.test(result.data.raw_error || "")) {
       return conflict(() => show(open.kind, open.name, { force: true }));
     }
     if (!result.ok) return failed(result);
@@ -1556,7 +1576,7 @@ async function snippetsPage(main, life) {
 // ---------------------------------------------------------------- 请求 (requests)
 
 const MAX_ROWS = 500;
-const REFINED = "这条规则已在规则页细化，句子不再改写它";
+const REFINED = t("这条规则已在规则页细化，句子不再改写它");
 // A request log entry lists its terminal action first (reqlog.py); spec §6.
 const TERMINAL_ACTIONS = ["respond", "redirect", "timeout", "disconnect"];
 
@@ -1579,15 +1599,16 @@ async function requestsPage(main, life) {
       button.disabled = false;
     }
   }
-  const demoButton = () => h("button", { type: "button", onclick: launchDemo }, "体验本地演示");
+  const demoButton = () => h("button", { type: "button", onclick: launchDemo }, t("体验本地演示"));
   if (!profile) {
     main.append(h("section", { class: "journey landing" },
-      h("p", { class: "eyebrow" }, "DEVTEST · 本地质量测试"),
-      h("h1", {}, "让失败可控，让重试可验证"),
-      h("p", {}, "让应用经过代理发请求，再从一次请求创建规则。无需修改应用代码。"),
-      h("ol", { class: "journey-steps" }, ["新建代理", "从请求创建规则", "检查本轮"].map((label) => h("li", {}, label))),
-      h("div", { class: "bar" }, h("a", { class: "action-link", href: "#/profiles" }, "新建代理"), demoButton()),
-      h("p", { class: "muted" }, "演示仅使用内置的模拟订单，不会向你的应用发送请求。"),
+      h("p", { class: "eyebrow" }, t("DEVTEST · 本地质量测试")),
+      h("h1", {}, t("让失败可控，让重试可验证")),
+      h("p", {}, t("让应用经过代理发请求，再从一次请求创建规则。无需修改应用代码。")),
+      h("ol", { class: "journey-steps" }, [t("新建代理"), t("从请求创建规则"), t("检查本轮")].map((label) => h("li", {}, label))),
+      h("div", { class: "bar" }, h("a", { class: "action-link", href: "#/profiles" }, t("新建代理")), demoButton()),
+      h("p", { class: "muted" }, t("演示仅使用内置的模拟订单，不会向你的应用发送请求。")),
+      h("p", {}, t("演示里有 3 个可以一键套用的例子：重试、慢响应、超时。")),
     ));
     return;
   }
@@ -1610,26 +1631,51 @@ async function requestsPage(main, life) {
 
   const body = h("tbody");
   const pauseButton = h("button", { type: "button", onclick: () => setPaused(!paused) });
-  const ruleInput = h("input", { class: "small", placeholder: "规则", onchange: (e) => ((filter.rule = e.target.value.trim()), reload()) });
-  const statusInput = h("input", { class: "small", placeholder: "状态", onchange: (e) => ((filter.status = e.target.value.trim()), reload()) });
+  const ruleInput = h("input", { class: "small", placeholder: t("规则"), onchange: (e) => ((filter.rule = e.target.value.trim()), reload()) });
+  const statusInput = h("input", { class: "small", placeholder: t("状态"), onchange: (e) => ((filter.status = e.target.value.trim()), reload()) });
 
   // The counter panel: its picker and buttons stay put; only the table is redrawn.
   let counterProfile = "";
-  const resetAll = h("button", { disabled: true, onclick: () => reset({}) }, "全部重置");
+  const resetAll = h("button", { disabled: true, onclick: () => reset({}) }, t("全部重置"));
   const counterTable = h("div");
   const toolbar = h("div", { class: "bar journal-tools" }, ruleInput, statusInput, pauseButton);
-  const counters = h("details", { class: "advanced-journal" }, h("summary", {}, "计数"),
+  const counters = h("details", { class: "advanced-journal" }, h("summary", {}, t("计数")),
     h("aside", { class: "counters" }, h("header", { class: "bar" }, spacer(), resetAll), counterTable));
   const recipe = h("div");
   const summary = h("section", { class: "run-summary", "aria-live": "polite" });
   const empty = h("p", { class: "journal-empty muted" });
   const intro = h("section", { class: "journey" },
-    h("p", { class: "eyebrow" }, demo ? "演示数据 · 模拟订单" : "本地质量测试"),
-    h("h1", {}, "重试测试"),
-    h("p", {}, demo ? "先发送一条模拟订单请求，再从记录创建规则。" : "先让应用通过代理发出一次请求，再从记录创建规则。"),
-    h("ol", { class: "journey-steps" }, ["观察请求", "从请求创建规则", "检查本轮"].map((label) => h("li", {}, label))),
-    h("div", { class: "bar" }, demo ? sendButton() : h("a", { class: "action-link", href: "#/profiles" }, "新建代理"),
-      h("button", { type: "button", onclick: () => showRecipe() }, "手动新建场景"), demo ? null : demoButton()));
+    h("p", { class: "eyebrow" }, demo ? t("演示数据 · 模拟订单") : t("本地质量测试")),
+    h("h1", {}, t("重试测试")),
+    h("p", {}, demo ? t("先发送一条模拟订单请求，再从记录创建规则。") : t("先让应用通过代理发出一次请求，再从记录创建规则。")),
+    h("ol", { class: "journey-steps" }, [t("观察请求"), t("从请求创建规则"), t("检查本轮")].map((label) => h("li", {}, label))),
+    h("div", { class: "bar" }, demo ? sendButton() : h("a", { class: "action-link", href: "#/profiles" }, t("新建代理")),
+      h("button", { type: "button", onclick: () => showRecipe() }, t("手动新建场景")), demo ? null : demoButton()),
+    examplesPanel());
+
+  // Examples (usage): each fills the sentence; the curl sends the requests it describes.
+  function examplesPanel() {
+    const mode = profile.modes.find((m) => !("forward" in m)) || profile.modes[0];
+    const path = demo ? DEMO_PATH : "/get";
+    return h("details", { class: "examples", open: !run },
+      h("summary", {}, t("例子：照着做就能看到效果")),
+      demo ? null : h("p", { class: "muted" }, t("例子按「新建代理 → 改 Base URL → https://httpbin.org」写；你的服务请把 /get 换成它真实的路径。")),
+      h("div", { class: "example-list" }, EXAMPLES.map((example) => {
+        const command = exampleCommand(example, mode, path);
+        return h("article", { class: "panel example", "data-example": example.id },
+          h("h3", {}, example.title),
+          h("ol", {},
+            h("li", {}, h("button", { type: "button", class: "primary", onclick: () => showRecipe(null, null, { method: "GET", path, ...structuredClone(example.scene) }) }, t("套用这个例子")),
+              " ", t("然后点「保存规则并开始本轮」。")),
+            h("li", {}, demo ? t("在终端运行（或点「发送测试请求」）：") : t("在终端运行：")),
+          ),
+          h("div", { class: "bar" }, h("code", { class: "example-command" }, command), copyButton(() => command)),
+          h("p", {}, t("应该看到：")),
+          h("ul", {}, example.expect.map((line) => h("li", {}, line))),
+        );
+      })),
+    );
+  }
   const switchHistory = h("button", { type: "button", hidden: !run, onclick: () => {
     runOnly = !runOnly;
     if (runOnly) filter.rule = ruleInput.value = filter.status = statusInput.value = "";
@@ -1644,12 +1690,12 @@ async function requestsPage(main, life) {
     h(
       "section",
       { class: "journal-card" },
-      h("header", { class: "bar journal-heading" }, h("h2", {}, "请求记录"), spacer(), switchHistory),
+      h("header", { class: "bar journal-heading" }, h("h2", {}, t("请求记录")), spacer(), switchHistory),
       toolbar,
       h(
         "div",
         { class: "table-box" },
-        h("table", { class: "requests" }, h("thead", {}, h("tr", {}, ["时间", "方法", "请求路径", "注入", "状态", "耗时", "操作"].map((t) => h("th", {}, t)))), body),
+        h("table", { class: "requests" }, h("thead", {}, h("tr", {}, [t("时间"), t("方法"), t("请求路径"), t("注入"), t("状态"), t("耗时"), t("操作")].map((label) => h("th", {}, label)))), body),
         empty,
       ),
       counters,
@@ -1678,28 +1724,28 @@ async function requestsPage(main, life) {
         sending = button.disabled = false;
         if (!life.ended) renderRun();
       }
-    } }, "发送测试请求");
+    } }, t("发送测试请求"));
   }
 
   // The sentence (spec §8.2): "METHOD path: <when> <fault>, then pass through".
-  function showRecipe(entry = null, existing = null) {
+  function showRecipe(entry = null, existing = null, preset = null) {
     const rulesets = demo ? profile.rulesets.filter((name) => name === DEMO_PROFILE) : profile.rulesets;
-    if (!rulesets.length) return notice("这个代理没有规则列表。请在代理页的「编辑 YAML」里添加 rulesets。");
+    if (!rulesets.length) return notice(t("这个代理没有规则列表。请在代理页的「编辑 YAML」里添加 rulesets。"));
     const scene = existing
       ? structuredClone({ ...existing, steps: existing.steps })
       : { method: demo ? "GET" : entry?.method ?? "GET", path: demo ? DEMO_PATH : entry ? httpURL(entry.url)?.pathname || "" : "",
-          prefix: false, mode: "first", n: 2, steps: [{ fault: "status", value: 503, times: 2 }], recovered: 200, set: rulesets[0] };
-    const path = h("input", { required: true, name: "path", readonly: demo, value: scene.path, placeholder: "/v1/orders", "aria-label": "请求路径" });
-    const method = h("input", { required: true, name: "method", readonly: demo, value: scene.method, "aria-label": "请求方法" });
+          prefix: false, mode: "first", n: 2, steps: [{ fault: "status", value: 503, times: 2 }], recovered: 200, set: rulesets[0], ...preset };
+    const path = h("input", { required: true, name: "path", readonly: demo, value: scene.path, placeholder: "/v1/orders", "aria-label": t("请求路径") });
+    const method = h("input", { required: true, name: "method", readonly: demo, value: scene.method, "aria-label": t("请求方法") });
     const prefix = h("input", { type: "checkbox", name: "prefix", checked: scene.prefix, disabled: demo });
-    const set = select(rulesets, existing?.set ?? rulesets[0], () => {}, { name: "set", disabled: Boolean(existing), "aria-label": "规则列表" });
+    const set = select(rulesets, existing?.set ?? rulesets[0], () => {}, { name: "set", disabled: Boolean(existing), "aria-label": t("规则列表") });
     const number = (name, label, value, spec) => h("input", {
       name, type: "number", required: true, value, min: spec.min, max: spec.max, step: spec.integer ? 1 : "any", "aria-label": label, class: "small",
     });
-    const recovered = number("recovered", "预期上游状态码", scene.recovered, { min: 100, max: 599, integer: true });
+    const recovered = number("recovered", t("预期上游状态码"), scene.recovered, { min: 100, max: 599, integer: true });
     const sentence = h("div", { class: "recipe-sentence" });
-    const submit = h("button", { type: "submit", class: "primary" }, "保存规则并开始本轮");
-    const cancel = h("button", { type: "button", onclick: () => { draft = false; recipe.replaceChildren(); } }, "取消");
+    const submit = h("button", { type: "submit", class: "primary" }, t("保存规则并开始本轮"));
+    const cancel = h("button", { type: "button", onclick: () => { draft = false; recipe.replaceChildren(); } }, t("取消"));
 
     // A step's fault and its one value: a fault change keeps nothing but the new default.
     function faultControls(step, i) {
@@ -1708,10 +1754,10 @@ async function requestsPage(main, life) {
         step.fault = fault;
         step.value = FAULTS[fault].param?.def ?? null;
         drawSentence();
-      }, { name: `fault-${i}`, "aria-label": "故障" });
+      }, { name: `fault-${i}`, "aria-label": t("故障") });
       if (!f.param) return [kind];
       if (f.choices) {
-        return [kind, select(f.choices, step.value, (v) => (step.value = v), { name: `value-${i}`, "aria-label": "故障内容" })];
+        return [kind, select(f.choices, step.value, (v) => (step.value = v), { name: `value-${i}`, "aria-label": t("故障内容") })];
       }
       const value = number(`value-${i}`, f.param.label, step.value, f.param);
       value.addEventListener("input", (e) => (step.value = Number(e.target.value)));
@@ -1726,10 +1772,10 @@ async function requestsPage(main, life) {
         if (value === "first") scene.steps[0].times = scene.n;
         else scene.steps = [{ ...scene.steps[0], times: 1 }];
         drawSentence();
-      }, { name: "mode", "aria-label": "什么时候" });
+      }, { name: "mode", "aria-label": t("什么时候") });
       const parts = [pick];
       if (mode.n) {
-        const n = number("n", "次数或时长", scene.mode === "first" ? scene.steps[0].times : scene.n, { ...mode.n, integer: scene.mode !== "window" });
+        const n = number("n", t("次数或时长"), scene.mode === "first" ? scene.steps[0].times : scene.n, { ...mode.n, integer: scene.mode !== "window" });
         n.addEventListener("input", (e) => {
           scene.n = Number(e.target.value);
           if (scene.mode === "first") scene.steps[0].times = scene.n;
@@ -1740,19 +1786,19 @@ async function requestsPage(main, life) {
       if (scene.mode === "first") {
         scene.steps.slice(1).forEach((step, k) => {
           const i = k + 1;
-          const times = number(`times-${i}`, "次数", step.times, { min: 1, max: 99, integer: true });
+          const times = number(`times-${i}`, t("次数"), step.times, { min: 1, max: 99, integer: true });
           times.addEventListener("input", (e) => (step.times = Number(e.target.value)));
-          rows.push(h("div", { class: "recipe-step" }, "然后", times, "次", ...faultControls(step, i),
-            h("button", { type: "button", class: "icon x", title: "删除这一步", onclick: () => { scene.steps.splice(i, 1); drawSentence(); } }, "×")));
+          rows.push(h("div", { class: "recipe-step" }, t("然后"), times, t("次"), ...faultControls(step, i),
+            h("button", { type: "button", class: "icon x", title: t("删除这一步"), onclick: () => { scene.steps.splice(i, 1); drawSentence(); } }, "×")));
         });
         if (scene.steps.length < MAX_STEPS) {
           rows.push(h("button", { type: "button", class: "link", onclick: () => {
             scene.steps.push({ fault: "timeout", value: FAULTS.timeout.param.def, times: 1 });
             drawSentence();
-          } }, "+ 再加一步"));
+          } }, t("+ 再加一步")));
         }
       }
-      rows.push(h("div", { class: "recipe-step" }, "放行的请求预期上游返回", recovered, "。"));
+      rows.push(h("div", { class: "recipe-step" }, t("放行的请求预期上游返回"), recovered, t("。")));
       replace(sentence, ...rows);
     }
     drawSentence();
@@ -1771,7 +1817,7 @@ async function requestsPage(main, life) {
       const nOk = !MODES[values.mode].n || inRange(values.n, { ...MODES[values.mode].n, integer: values.mode !== "window" });
       if (!/^\/[^?#\s]*$/.test(values.path) || !/^[A-Z][A-Z0-9-]*$/.test(values.method) || values.method === "CONNECT" ||
           !stepsOk || !nOk || !inRange(values.recovered, { min: 100, max: 599, integer: true })) {
-        return notice("请检查方法、路径和各个数字：路径以 / 开头，次数为整数，数值在允许范围内。");
+        return notice(t("请检查方法、路径和各个数字：路径以 / 开头，次数为整数，数值在允许范围内。"));
       }
       pending = submit.disabled = cancel.disabled = true;
       try {
@@ -1779,8 +1825,8 @@ async function requestsPage(main, life) {
         if (life.ended) return;
         if (!result.ok) return failed(result);
         const { data, version, text } = result.data;
-        if (!Array.isArray(data?.rules)) return notice("规则列表的 YAML 有错误，请先在规则页修复。");
-        if (/(^|\s)#/m.test(text || "") && !confirm("保存会重新生成 YAML 并移除注释，继续？")) return;
+        if (!Array.isArray(data?.rules)) return notice(t("规则列表的 YAML 有错误，请先在规则页修复。"));
+        if (/(^|\s)#/m.test(text || "") && !confirm(t("保存会重新生成 YAML 并移除注释，继续？"))) return;
         const previous = demo ? { rule: "retry-1" } :
           existing || (run?.set === values.set && run.path === values.path && run.method === values.method ? run : null);
         const i = previous ? data.rules.findIndex((item) => item?.id === previous.rule) : -1;
@@ -1788,7 +1834,7 @@ async function requestsPage(main, life) {
         // rule editor (conditions, scope, stacked actions) stays as it is.
         if (i >= 0 && !sceneOf(data.rules[i])) {
           if (previous === run) setRuleNote(REFINED);
-          return notice(`规则 ${previous.rule} 已在规则页细化，请在规则页调整。`);
+          return notice(t("规则 {0} 已在规则页细化，请在规则页调整。", previous.rule));
         }
         let id = i >= 0 ? previous.rule : "retry-1";
         if (i < 0) {
@@ -1810,7 +1856,7 @@ async function requestsPage(main, life) {
         draft = false;
         recipe.replaceChildren();
         if (saved.data.reloaded.some((item) => item.profile === profile.name && !item.ok)) {
-          return notice("规则已保存，但代理没能重新加载。请在代理页重启后点「重新开始本轮」。");
+          return notice(t("规则已保存，但代理没能重新加载。请在代理页重启后点「重新开始本轮」。"));
         }
         await beginRun();
       } finally {
@@ -1818,14 +1864,14 @@ async function requestsPage(main, life) {
         if (!life.ended) render();
       }
     } },
-      h("header", { class: "bar" }, h("h2", {}, entry ? "从请求创建规则" : existing ? "修改场景" : "新建场景"),
-        spacer(), h("a", { href: `#/rules?set=${enc(set.value)}` }, "在规则页编辑")),
+      h("header", { class: "bar" }, h("h2", {}, entry ? t("从请求创建规则") : existing ? t("修改场景") : t("新建场景")),
+        spacer(), h("a", { href: `#/rules?set=${enc(set.value)}` }, t("在规则页编辑"))),
       h("div", { class: "recipe-target" },
-        h("label", { class: "field" }, "方法", method), h("label", { class: "field" }, "路径", path),
-        h("label", { class: "check" }, prefix, "包括子路径"),
-        rulesets.length > 1 ? h("label", { class: "field" }, "规则列表", set) : null),
+        h("label", { class: "field" }, t("方法"), method), h("label", { class: "field" }, t("路径"), path),
+        h("label", { class: "check" }, prefix, t("包括子路径")),
+        rulesets.length > 1 ? h("label", { class: "field" }, t("规则列表"), set) : null),
       sentence,
-      h("p", { class: "muted" }, demo ? "此场景只测试内置模拟订单。结果不代表你的应用。" : "只带入方法和路径，不复制请求头和正文。放行时以真实上游的响应为准。"),
+      h("p", { class: "muted" }, demo ? t("此场景只测试内置模拟订单。结果不代表你的应用。") : t("只带入方法和路径，不复制请求头和正文。放行时以真实上游的响应为准。")),
       h("div", { class: "bar" }, spacer(), cancel, submit),
     ));
     (demo ? sentence.querySelector("select") : path).focus();
@@ -1849,7 +1895,7 @@ async function requestsPage(main, life) {
       verdict = null;
       render();
     }
-    setRuleNote(sentence ? "" : saved ? REFINED : `规则 ${asked.rule} 已不存在`);
+    setRuleNote(sentence ? "" : saved ? REFINED : t("规则 {0} 已不存在", asked.rule));
   }
 
   function setRuleNote(text) {
@@ -1863,7 +1909,7 @@ async function requestsPage(main, life) {
     const result = await api("POST", `/api/profiles/${enc(profile.name)}/reset`, { rule: run.rule });
     if (life.ended) return;
     if (!result.ok) {
-      if (result.status === 409) return notice("请先在代理页启动当前代理，再点「重新开始本轮」。");
+      if (result.status === 409) return notice(t("请先在代理页启动当前代理，再点「重新开始本轮」。"));
       return failed(result);
     }
     // The proxy's own time of the reset: on the request log's clock, and no request decided
@@ -1899,9 +1945,9 @@ async function requestsPage(main, life) {
     const other = rows.find((entry) => inRun(entry) && (
       (Array.isArray(entry.shadowed) && entry.shadowed.some((s) => s?.rule === run.rule && s?.ruleset === run.set)) ||
       (entry.rule && entry.rule !== run.rule && TERMINAL_ACTIONS.includes(entry.actions?.[0]))));
-    const next = ruleNote || (!run.since ? "启动代理后，点「重新开始本轮」。" : !counterProfile ? "代理没有运行" :
-      `下一次请求：${nextOf(run, counter?.count ?? 0)}`);
-    const title = verdict ? (verdict.matched ? (demo ? "演示通过" : "本轮通过") : verdict.complete ? "本轮未通过" : "日志不完整") : "本轮进度";
+    const next = ruleNote || (!run.since ? t("启动代理后，点「重新开始本轮」。") : !counterProfile ? t("代理没有运行") :
+      t("下一次请求：{0}", nextOf(run, counter?.count ?? 0)));
+    const title = verdict ? (verdict.matched ? (demo ? t("演示通过") : t("本轮通过")) : verdict.complete ? t("本轮未通过") : t("日志不完整")) : t("本轮进度");
     const check = expected && h("button", { class: demo ? "" : "primary", type: "button", disabled: !run.since || pending || sending, onclick: async () => {
       const checked = run;
       // A path prefix is not something verify filters by: the scene's own rule is.
@@ -1911,45 +1957,45 @@ async function requestsPage(main, life) {
       if (!result.ok) return failed(result);
       verdict = result.data;
       renderRun();
-    } }, "检查本轮");
+    } }, t("检查本轮"));
     const restart = h("button", { type: "button", disabled: pending || sending, onclick: async () => {
       pending = true;
       renderRun();
       try { await beginRun(); } finally { pending = false; if (!life.ended) renderRun(); }
-    } }, "重新开始本轮");
+    } }, t("重新开始本轮"));
     const steps = plan
       ? plan.map((item, i) => {
           const seen = actual[i];
-          const state = seen == null ? "待发送" : seen === item.expect ? "✓ 符合" : `${resultLabel(seen)} · 不符`;
+          const state = seen == null ? t("待发送") : seen === item.expect ? t("✓ 符合") : t("{0} · 不符", resultLabel(seen));
           return h("li", { class: seen == null ? "muted" : seen === item.expect ? "run-pass" : "bad-text" },
-            h("span", {}, `第 ${i + 1} 次`), h("strong", {}, item.label), h("span", {}, state));
+            h("span", {}, t("第 {0} 次", i + 1)), h("strong", {}, item.label), h("span", {}, state));
         })
-      : actual.map((seen, i) => h("li", {}, h("span", {}, `第 ${i + 1} 次`), h("strong", {}, resultLabel(seen))));
+      : actual.map((seen, i) => h("li", {}, h("span", {}, t("第 {0} 次", i + 1)), h("strong", {}, resultLabel(seen))));
     replace(summary,
       h("header", { class: "bar" }, h("div", {},
-        h("div", { class: "eyebrow" }, demo ? "演示数据 · 不代表应用验证" : "本轮测试"),
+        h("div", { class: "eyebrow" }, demo ? t("演示数据 · 不代表应用验证") : t("本轮测试")),
         h("h1", {}, sceneText(run))),
-        spacer(), h("button", { type: "button", disabled: pending || sending, onclick: () => showRecipe(null, run) }, "修改场景"), restart),
+        spacer(), h("button", { type: "button", disabled: pending || sending, onclick: () => showRecipe(null, run) }, t("修改场景")), restart),
       h("div", { class: `round-state ${verdict ? verdict.matched ? "run-pass" : "bad-text" : ""}` },
         h("h2", {}, verdict?.matched ? `✓ ${title}` : title),
-        h("span", {}, expected ? `${actual.length} / ${expected.length} 次请求` : `${actual.length} 次请求`)),
+        h("span", {}, expected ? t("{0} / {1} 次请求", actual.length, expected.length) : t("{0} 次请求", actual.length))),
       expected ? h("div", { class: "run-grid" },
-        h("div", {}, h("h3", {}, "预期"), h("strong", { class: "mono" }, expected.map(resultLabel).join(" → "))),
-        h("div", {}, h("h3", {}, "实际"), h("strong", { class: "mono" }, actual.map(resultLabel).join(" → ") || (demo ? "等待模拟订单请求" : "等待应用发送请求"))),
+        h("div", {}, h("h3", {}, t("预期")), h("strong", { class: "mono" }, expected.map(resultLabel).join(" → "))),
+        h("div", {}, h("h3", {}, t("实际")), h("strong", { class: "mono" }, actual.map(resultLabel).join(" → ") || (demo ? t("等待模拟订单请求") : t("等待应用发送请求")))),
       ) : null,
       h("ol", { class: "round-steps" }, steps),
       verdict?.matched ? null : other
-        ? h("p", { class: "next-request bad-text" }, `本轮请求被规则 ${other.rule || "?"} 处理 `,
-          h("a", { href: `#/rules?set=${enc(run.set)}` }, "调整规则"))
-        : h("p", { class: "next-request" }, expected ? next : `${next}。按时间或随机注入，不能逐次预测，所以不做检查。`),
+        ? h("p", { class: "next-request bad-text" }, t("本轮请求被规则 {0} 处理 ", other.rule || "?"),
+          h("a", { href: `#/rules?set=${enc(run.set)}` }, t("调整规则")))
+        : h("p", { class: "next-request" }, expected ? next : t("{0}。按时间或随机注入，不能逐次预测，所以不做检查。", next)),
       h("div", { class: "bar run-actions" },
-        run.since ? h("span", { class: "muted" }, `本轮开始 ${new Date(run.since).toLocaleTimeString()}`) :
-          h("a", { href: "#/profiles" }, "打开代理页"),
+        run.since ? h("span", { class: "muted" }, t("本轮开始 {0}", new Date(run.since).toLocaleTimeString())) :
+          h("a", { href: "#/profiles" }, t("打开代理页")),
         spacer(), demo && run.since && !verdict?.matched ? sendButton() : null,
         verdict?.matched ? null : check),
       run.since ? customFold() : null,
-      h("details", { class: "run-advanced" }, h("summary", {}, "更多"),
-        h("div", { class: "bar" }, h("a", { href: `#/rules?set=${enc(run.set)}` }, "在规则页编辑"),
+      h("details", { class: "run-advanced" }, h("summary", {}, t("更多")),
+        h("div", { class: "bar" }, h("a", { href: `#/rules?set=${enc(run.set)}` }, t("在规则页编辑")),
           demo ? null : demoButton())),
     );
   }
@@ -1960,7 +2006,7 @@ async function requestsPage(main, life) {
   function customFold() {
     const key = `${run.rule}|${run.since}|${JSON.stringify(expectedOf(run))}`;
     if (!fold || foldFor !== key) {
-      fold = h("details", { class: "run-advanced custom" }, h("summary", {}, "自定义检查"), customCheck(profile.name, run, life));
+      fold = h("details", { class: "run-advanced custom" }, h("summary", {}, t("自定义检查")), customCheck(profile.name, run, life));
       foldFor = key;
     }
     return fold;
@@ -1972,8 +2018,8 @@ async function requestsPage(main, life) {
       add(held);
       held = [];
     }
-    pauseButton.textContent = paused ? `继续接收${held.length ? `（${held.length}）` : ""}` : "暂停接收";
-    pauseButton.title = paused ? "继续" : "暂停";
+    pauseButton.textContent = paused ? t("继续接收{0}", held.length ? t("（{0}）", held.length) : "") : t("暂停接收");
+    pauseButton.title = paused ? t("继续") : t("暂停");
   }
 
   // ``entries`` oldest first; an entry already shown (by id) is skipped.
@@ -2017,12 +2063,12 @@ async function requestsPage(main, life) {
     const visible = runOnly ? rows.filter(inRun) : rows;
     body.replaceChildren(...visible.flatMap((entry, i) => rowOf(entry, i)));
     empty.hidden = Boolean(visible.length);
-    empty.textContent = runOnly ? (demo ? "暂无本轮演示记录。" : "暂无本轮记录。请让应用重新执行同一操作。") :
-      filter.status || filter.rule ? "没有符合条件的请求。" : "还没有记录。第一条请求出现后，点击「从请求创建规则」。";
+    empty.textContent = runOnly ? (demo ? t("暂无本轮演示记录。") : t("暂无本轮记录。请让应用重新执行同一操作。")) :
+      filter.status || filter.rule ? t("没有符合条件的请求。") : t("还没有记录。第一条请求出现后，点击「从请求创建规则」。");
     intro.hidden = Boolean(run);
     ruleInput.hidden = statusInput.hidden = pauseButton.hidden = Boolean(runOnly);
     switchHistory.hidden = !run;
-    switchHistory.textContent = runOnly ? "查看历史请求" : "只看本轮";
+    switchHistory.textContent = runOnly ? t("查看历史请求") : t("只看本轮");
     renderRun();
   }
 
@@ -2032,7 +2078,7 @@ async function requestsPage(main, life) {
     if (Number.isInteger(result)) {
       return h("td", { class: `status ${result >= 500 ? "bad" : result >= 400 ? "warn" : "ok"}` }, String(result));
     }
-    return h("td", { class: "status bad", title: resultLabel(entry.outcome) }, "无响应");
+    return h("td", { class: "status bad", title: resultLabel(entry.outcome) }, t("无响应"));
   }
 
   function injectedCell(entry) {
@@ -2063,11 +2109,11 @@ async function requestsPage(main, life) {
         h("button", { type: "button", "aria-expanded": String(expanded.has(key)), onclick: (event) => {
           event.stopPropagation();
           toggle();
-        } }, "详情"),
+        } }, t("详情")),
         canCreate && !runOnly ? h("button", { type: "button", class: "create-from", onclick: (event) => {
           event.stopPropagation();
           showRecipe(entry);
-        } }, "从请求创建规则") : null),
+        } }, t("从请求创建规则")) : null),
     );
     if (!expanded.has(key)) return [tr];
     const headers = (list) => (Array.isArray(list) ? list : []).map(([k, v]) => `${k}: ${v}`).join("\n");
@@ -2082,17 +2128,17 @@ async function requestsPage(main, life) {
           "td",
           { colspan: 7 },
           h("div", { class: "bar" },
-            h("strong", {}, "请求详情"), spacer(),
+            h("strong", {}, t("请求详情")), spacer(),
             h("code", {}, entry.url || ""),
-            canCreate && runOnly ? h("button", { type: "button", onclick: () => showRecipe(entry) }, "从请求创建规则") : null,
+            canCreate && runOnly ? h("button", { type: "button", onclick: () => showRecipe(entry) }, t("从请求创建规则")) : null,
           ),
           h(
             "div",
             { class: "msgs" },
-            section("请求", headers(entry.req_headers), entry.req_body),
-            section(entry.upstream_called ? `响应（上游 ${entry.upstream_status ?? ""}）` : "响应", headers(entry.resp_headers), entry.resp_body || entry.error),
+            section(t("请求"), headers(entry.req_headers), entry.req_body),
+            section(entry.upstream_called ? t("响应（上游 {0}）", entry.upstream_status ?? "") : t("响应"), headers(entry.resp_headers), entry.resp_body || entry.error),
             Array.isArray(entry.hits) && entry.hits.length
-              ? section("规则", entry.hits.map(hitText).join("\n"), null)
+              ? section(t("规则"), entry.hits.map(hitText).join("\n"), null)
               : null,
           ),
         ),
@@ -2137,7 +2183,7 @@ async function requestsPage(main, life) {
         ? h(
             "table",
             { class: "counters-table" },
-            h("thead", {}, h("tr", {}, ["规则", "按谁计数", "已调用", "下一次", ""].map((t) => h("th", {}, t)))),
+            h("thead", {}, h("tr", {}, [t("规则"), t("按谁计数"), t("已调用"), t("下一次"), ""].map((label) => h("th", {}, label)))),
             h(
               "tbody",
               {},
@@ -2146,10 +2192,10 @@ async function requestsPage(main, life) {
                   "tr",
                   {},
                   h("td", {}, c.rule),
-                  h("td", { class: "mono", title: c.scope }, c.scope === "global" ? "全部请求" : c.scope),
+                  h("td", { class: "mono", title: c.scope }, c.scope === "global" ? t("全部请求") : c.scope),
                   h("td", { class: "num" }, c.count),
                   h("td", {}, nextText(c.next)),
-                  h("td", {}, h("button", { type: "button", onclick: () => reset({ rule: c.rule, scope: c.scope }) }, "重置")),
+                  h("td", {}, h("button", { type: "button", onclick: () => reset({ rule: c.rule, scope: c.scope }) }, t("重置"))),
                 ),
               ),
             ),
@@ -2197,7 +2243,7 @@ async function requestsPage(main, life) {
 
 // The page to go to when a page needs a profile and there is none.
 function noProfiles(main) {
-  main.append(h("div", { class: "empty" }, h("button", { class: "primary big", onclick: () => (location.hash = "#/profiles") }, "新建代理")));
+  main.append(h("div", { class: "empty" }, h("button", { class: "primary big", onclick: () => (location.hash = "#/profiles") }, t("新建代理"))));
 }
 
 // ---------------------------------------------------------------- 验收 (verify)
@@ -2211,16 +2257,16 @@ function customCheck(profile, runContext, life) {
   const form = h(
     "form",
     { class: "verify", onsubmit: run },
-    field("count", "次数", { type: "number", min: 0, value: runPlan ? String(runPlan.length) : "" }),
-    field("statuses", "预期结果", { placeholder: "503,503,timeout,200", value: runPlan ? runPlan.map((item) => item.expect).join(",") : "" }),
-    field("min_interval", "最小间隔", { type: "number", min: 0, step: "any" }),
-    h("span", { class: "unit" }, "秒"),
-    field("since", "起点", { placeholder: "2026-12-12T03:00Z", value: runContext?.since || "" }),
-    field("rule", "规则", { value: runContext?.prefix ? runContext.rule : "" }),
-    field("scope", "按谁计数", { placeholder: "global" }),
-    field("method", "方法", { value: runContext?.method || "" }),
-    field("path", "路径", { placeholder: "/orders", value: runContext && !runContext.prefix ? runContext.path : "" }),
-    h("div", { class: "bar" }, spacer(), h("button", { type: "submit" }, "检查")),
+    field("count", t("次数"), { type: "number", min: 0, value: runPlan ? String(runPlan.length) : "" }),
+    field("statuses", t("预期结果"), { placeholder: "503,503,timeout,200", value: runPlan ? runPlan.map((item) => item.expect).join(",") : "" }),
+    field("min_interval", t("最小间隔"), { type: "number", min: 0, step: "any" }),
+    h("span", { class: "unit" }, t("秒")),
+    field("since", t("起点"), { placeholder: "2026-12-12T03:00Z", value: runContext?.since || "" }),
+    field("rule", t("规则"), { value: runContext?.prefix ? runContext.rule : "" }),
+    field("scope", t("按谁计数"), { placeholder: "global" }),
+    field("method", t("方法"), { value: runContext?.method || "" }),
+    field("path", t("路径"), { placeholder: "/orders", value: runContext && !runContext.prefix ? runContext.path : "" }),
+    h("div", { class: "bar" }, spacer(), h("button", { type: "submit" }, t("检查"))),
   );
 
   async function run(event) {
@@ -2239,17 +2285,17 @@ function customCheck(profile, runContext, life) {
       h(
         "div",
         { class: `panel verdict ${r.matched ? "ok" : "bad"}` },
-        h("div", { class: "big" }, r.matched ? "✓ 通过" : r.complete ? "✗ 未通过" : "✗ 日志不完整"),
-        r.failures.length ? h("div", {}, `不符：${r.failures.map((f) => CHECK_NAMES[f] ?? f).join("、")}`) : null,
-        r.incomplete_reasons.length ? h("div", { class: "warn-text" }, r.incomplete_reasons.join("、")) : null,
+        h("div", { class: "big" }, r.matched ? t("✓ 通过") : r.complete ? t("✗ 未通过") : t("✗ 日志不完整")),
+        r.failures.length ? h("div", {}, t("不符：{0}", r.failures.map((f) => CHECK_NAMES[f] ?? f).join(t("、")))) : null,
+        r.incomplete_reasons.length ? h("div", { class: "warn-text" }, r.incomplete_reasons.join(t("、"))) : null,
         h(
           "dl",
           {},
-          h("dt", {}, "次数"),
+          h("dt", {}, t("次数")),
           h("dd", { class: "mono" }, r.actual.count),
-          h("dt", {}, "结果"),
+          h("dt", {}, t("结果")),
           h("dd", { class: "mono" }, r.actual.statuses.map(resultLabel).join(", ")),
-          h("dt", {}, "间隔"),
+          h("dt", {}, t("间隔")),
           h("dd", { class: "mono" }, r.actual.intervals_seconds.join(", ")),
         ),
         h("div", { class: "command" }, h("code", {}, r.command), copyButton(() => r.command)),
@@ -2259,7 +2305,7 @@ function customCheck(profile, runContext, life) {
   return h("div", { class: "custom-check" }, form, result);
 }
 
-const CHECK_NAMES = { count: "次数", statuses: "结果", min_interval: "最小间隔" };
+const CHECK_NAMES = { count: t("次数"), statuses: t("结果"), min_interval: t("最小间隔") };
 
 // ---------------------------------------------------------------- 日志 (logs)
 
@@ -2271,7 +2317,7 @@ async function logsPage(main, life) {
   if (life.ended) return;
   const names = profiles.ok ? profiles.data.map((p) => p.name) : [];
   if (!names.length) {
-    main.append(h("header", { class: "bar" }, h("h1", {}, "日志")));
+    main.append(h("header", { class: "bar" }, h("h1", {}, t("日志"))));
     return noProfiles(main);
   }
   let profile = names[0];
@@ -2285,10 +2331,10 @@ async function logsPage(main, life) {
   const view = h("pre", { class: "log mono" });
   const tabs = h("div", { class: "segmented" });
   const followButton = h("button", { class: "icon", onclick: () => setFollow(!following) });
-  const search = h("input", { type: "search", placeholder: "搜索", class: "small", onchange: (e) => find(e.target.value) });
+  const search = h("input", { type: "search", placeholder: t("搜索"), class: "small", onchange: (e) => find(e.target.value) });
   const history = h("div", { class: "history" });
   main.append(
-    h("header", { class: "bar" }, h("h1", {}, "日志"), select(names, profile, (v) => ((profile = v), open())), tabs, spacer(), search, followButton),
+    h("header", { class: "bar" }, h("h1", {}, t("日志")), select(names, profile, (v) => ((profile = v), open())), tabs, spacer(), search, followButton),
     view,
     history,
   );
@@ -2296,7 +2342,7 @@ async function logsPage(main, life) {
   function setFollow(on) {
     following = on;
     followButton.textContent = on ? "⏸" : "▶";
-    followButton.title = on ? "暂停" : "跟随";
+    followButton.title = on ? t("暂停") : t("跟随");
     if (on) draw();
   }
 
@@ -2315,7 +2361,7 @@ async function logsPage(main, life) {
       ...LIVE.filter((f) => files.some((x) => x.name === f)).map((f) => h("button", { class: f === file ? "on" : "", onclick: () => ((file = f), open()) }, f)),
     );
     history.replaceChildren(
-      h("h2", {}, "文件"),
+      h("h2", {}, t("文件")),
       h(
         "table",
         {},
@@ -2323,7 +2369,7 @@ async function logsPage(main, life) {
           "tbody",
           {},
           files.map((f) =>
-            h("tr", {}, h("td", { class: "mono" }, f.name), h("td", { class: "num" }, bytes(f.size)), h("td", { class: "muted" }, new Date(f.modified * 1000).toLocaleString()), h("td", {}, h("a", { href: `/api/logs/${enc(profile)}/${enc(f.name)}?download=1` }, "下载"))),
+            h("tr", {}, h("td", { class: "mono" }, f.name), h("td", { class: "num" }, bytes(f.size)), h("td", { class: "muted" }, new Date(f.modified * 1000).toLocaleString()), h("td", {}, h("a", { href: `/api/logs/${enc(profile)}/${enc(f.name)}?download=1` }, t("下载")))),
           ),
         ),
       ),
@@ -2384,11 +2430,11 @@ async function logsPage(main, life) {
 // ---------------------------------------------------------------- navigation
 
 const PAGES = {
-  requests: ["请求", requestsPage],
-  profiles: ["代理", profilesPage],
-  rules: ["规则", rulesPage],
-  snippets: ["预设", snippetsPage],
-  logs: ["日志", logsPage],
+  requests: [t("请求"), requestsPage],
+  profiles: [t("代理"), profilesPage],
+  rules: [t("规则"), rulesPage],
+  snippets: [t("预设"), snippetsPage],
+  logs: [t("日志"), logsPage],
 };
 
 let life = null;
@@ -2396,7 +2442,7 @@ let shownHash = "";
 
 function route(switchTo) {
   const [name, search] = location.hash.replace(/^#\/?/, "").split("?", 2);
-  if (life?.dirty() && !confirm("有未保存的修改，确定离开？")) {
+  if (life?.dirty() && !confirm(t("有未保存的修改，确定离开？"))) {
     history.replaceState(null, "", shownHash || "#/profiles");
     return false;
   }
@@ -2424,9 +2470,10 @@ function route(switchTo) {
 const PRIMARY_PAGES = ["requests", "profiles"];
 
 async function start() {
+  document.documentElement.lang = lang;
   const nav = document.getElementById("nav");
   const link = (key) => h("a", { href: `#/${key}`, "data-page": key }, PAGES[key][0]);
-  nav.replaceChildren(...PRIMARY_PAGES.map(link), h("details", {}, h("summary", {}, "高级"),
+  nav.replaceChildren(...PRIMARY_PAGES.map(link), h("details", {}, h("summary", {}, t("高级")),
     Object.keys(PAGES).filter((key) => !PRIMARY_PAGES.includes(key)).map(link)));
   const profiles = await api("GET", "/api/profiles");
   setWorkspaceProfiles(profiles.ok ? profiles.data : []);
