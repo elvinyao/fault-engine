@@ -16,7 +16,10 @@ from devtest.ui.app import Settings, create_app, static_dir
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = static_dir()
 APP_JS = (STATIC / "app.js").read_text()
-SCRIPTS = {name: (STATIC / name).read_text() for name in ("app.js", "lib.js", "ruleform.js")}
+SCRIPTS = {
+    name: (STATIC / name).read_text()
+    for name in ("app.js", "lib.js", "ruleform.js", "i18n.js", "messages.js")
+}
 
 
 @pytest.fixture
@@ -47,6 +50,8 @@ async def test_index_loads_the_script_and_style(client):
         ("/static/app.js", "javascript"),
         ("/static/lib.js", "javascript"),
         ("/static/ruleform.js", "javascript"),
+        ("/static/i18n.js", "javascript"),
+        ("/static/messages.js", "javascript"),
         ("/static/app.css", "text/css"),
     ],
 )
@@ -103,9 +108,10 @@ def test_the_script_writes_no_markup_from_data():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_pages_pass_their_node_tests():
-    # lib and ruleform: the pure helpers; pages.test.mjs: every page on a stand-in DOM.
+    # lib, ruleform and i18n: the pure helpers and the languages; pages and pages-i18n:
+    # every page on a stand-in DOM, in Chinese and in the default Japanese.
     files = sorted(str(p) for p in (ROOT / "tests" / "js").glob("*.test.mjs"))
-    assert len(files) == 3
+    assert len(files) == 5
     result = subprocess.run(
         ["node", "--test", *files],
         capture_output=True,
@@ -116,7 +122,7 @@ def test_pages_pass_their_node_tests():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-@pytest.mark.parametrize("name", ["app.js", "lib.js", "ruleform.js"])
+@pytest.mark.parametrize("name", ["app.js", "lib.js", "ruleform.js", "i18n.js", "messages.js"])
 def test_scripts_parse(name):
     result = subprocess.run(
         ["node", "--check", str(STATIC / name)], capture_output=True, text=True, timeout=60

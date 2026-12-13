@@ -1,4 +1,5 @@
 // Unit tests for the UI's pure helpers: `node --test tests/js/*.test.mjs` (test_v2_ui_static.py runs them).
+import "./lang-zh.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 

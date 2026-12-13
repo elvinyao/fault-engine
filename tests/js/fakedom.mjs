@@ -279,7 +279,7 @@ export class FakeEventSource {
   }
 }
 
-export function install({ respond }) {
+export function install({ respond, lang = "zh" }) {
   const body = new Element("body");
   const byId = {};
   for (const [tag, id] of [
@@ -295,16 +295,17 @@ export function install({ respond }) {
   }
   const document = {
     body,
+    documentElement: new Element("html"),
     createElement: (tag) => new Element(tag),
     getElementById: (id) => byId[id] || null,
     querySelectorAll: (s) => body.querySelectorAll(s),
     querySelector: (s) => body.querySelector(s),
   };
   const window = new Element("window");
-  const stored = new Map();
+  const stored = new Map(lang ? [["devtest.lang", JSON.stringify(lang)]] : []);
   window.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, String(value)) };
   // Not the default UI port, so a page that assumes 8000 shows it.
-  const location = { hash: "", origin: "http://127.0.0.1:8123" };
+  const location = { hash: "", origin: "http://127.0.0.1:8123", reloads: 0, reload() { this.reloads += 1; } };
   const calls = [];
   globalThis.document = document;
   globalThis.window = window;
