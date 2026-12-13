@@ -88,6 +88,8 @@ services:
 /data/rules/<ruleset>.yaml      规则集：一组规则，可被多个启动配置引用
 /data/snippets/match/*.yaml     预设匹配片段
 /data/snippets/action/*.yaml    预设动作片段（单步或多步序列）
+/data/snippets/combo/*.yaml     预设组合片段
+                                三种都可以再分子文件夹（最多 3 层），引用为 action/<文件夹>/<名>
 /data/profiles/<name>.yaml      启动配置：模式 + 引用的规则集 + 日志选项
 ```
 

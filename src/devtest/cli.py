@@ -22,7 +22,7 @@ from pydantic import ValidationError
 from devtest import yamlio
 from devtest.engine import MAX_EXPLAIN_ORDINAL, Engine
 from devtest.launch import mitmdump_argv, mode_spec, shell_line
-from devtest.loader import SNIPPET_KINDS, DataDir, check_snippet
+from devtest.loader import SNIPPET_FOLDERS, SNIPPET_KINDS, DataDir, check_snippet, snippet_files
 from devtest.model import NAME, TOKEN, ForwardMode, Profile, ReverseMode, header_name
 from devtest.plan import Request, Response, compile_plan
 from devtest.yamlio import ConfigError, Problem
@@ -70,14 +70,22 @@ def _ruleset(data: DataDir, name: str, report: Report) -> None:
     report.counts["rules"] += len(ruleset.rules)
 
 
-def _snippet(data: DataDir, kind: str, path: Path, report: Report) -> None:
-    display = f"snippets/{kind}/{path.name}"
+def _snippet(data: DataDir, name: str, path: Path, report: Report) -> None:
+    """``name`` is the full snippet name, e.g. ``action/elvin/retry-503``."""
+    kind = name.partition("/")[0]
+    display = f"snippets/{name}.yaml"
     try:
         check_snippet(yamlio.load(path, display), kind, data.library())
     except ConfigError as exc:
         report.add(exc.problems)
         return
     report.counts["snippets"] += 1
+
+
+SKIPPED = (
+    "not loaded: names use letters, digits, _ . - (up to 64), at most "
+    f"{SNIPPET_FOLDERS} folders deep, inside the snippets folder"
+)
 
 
 def _named(folder: Path, display: str, report: Report) -> list[Path]:
@@ -100,8 +108,26 @@ def validate_dir(root: Path, report: Report) -> None:
     for path in _named(data.profiles, "profiles", report):
         _profile(data, path.stem, report)
     for kind in SNIPPET_KINDS:
-        for path in _named(data.snippets / kind, f"snippets/{kind}", report):
-            _snippet(data, kind, path, report)
+        found = snippet_files(data.snippets, kind)
+        for name, path in found.items():
+            _snippet(data, name, path, report)
+        # Files the library skips: bad names, too deep, or leading out through a symlink.
+        folder = data.snippets / kind
+        listed = {path.resolve() for path in found.values()}
+        for path in sorted(folder.rglob("*.yaml")) if folder.is_dir() else []:
+            if path.is_file() and path.resolve() not in listed:
+                report.add(
+                    [Problem(f"snippets/{path.relative_to(data.snippets)}", (), None, SKIPPED)]
+                )
+
+
+def _snippet_of(path: Path) -> tuple[DataDir, str] | None:
+    """The data folder and full snippet name of a file under snippets/<kind>/..., if any."""
+    for kind_folder in path.parents:
+        if kind_folder.name in SNIPPET_KINDS and kind_folder.parent.name == "snippets":
+            relative = path.relative_to(kind_folder).with_suffix("").as_posix()
+            return DataDir(kind_folder.parent.parent), f"{kind_folder.name}/{relative}"
+    return None
 
 
 def validate_file(path: Path, report: Report) -> None:
@@ -109,12 +135,16 @@ def validate_file(path: Path, report: Report) -> None:
     folder, parent = path.parent.name, path.parent.parent
     if path.suffix != ".yaml" or not NAME.fullmatch(path.stem):
         raise UsageError(f"{path.name}: expected <name>.yaml (letters, digits, _ . -)")
-    if folder == "rules":
+    # Snippets first: a sub-folder of a snippet kind may itself be called rules or profiles.
+    if snippet := _snippet_of(path):
+        data, name = snippet
+        if name not in snippet_files(data.snippets, name.partition("/")[0]):
+            raise UsageError(f"{path.name}: {SKIPPED}")
+        _snippet(data, name, path, report)
+    elif folder == "rules":
         _ruleset(DataDir(parent), path.stem, report)
     elif folder == "profiles":
         _profile(DataDir(parent), path.stem, report)
-    elif folder in SNIPPET_KINDS and parent.name == "snippets":
-        _snippet(DataDir(parent.parent), folder, path, report)
     else:
         raise UsageError(
             f"{path.name}: put it under rules/, profiles/ or snippets/<match|action|combo>/"

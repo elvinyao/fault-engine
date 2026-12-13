@@ -127,6 +127,18 @@ sequence:
 
 自己的片段放在 `data/snippets/<种类>/<名>.yaml`；和自带片段同名时用你的。
 
+种类下面可以再建子文件夹来分类（最多 3 层），引用时把文件夹写进名字：
+
+```
+data/snippets/action/elvin/retry-503.yaml      → use: action/elvin/retry-503
+data/snippets/combo/payments/slow/flaky.yaml   → use: combo/payments/slow/flaky
+```
+
+- 文件夹名和片段名一样，只能用字母、数字和 `_ . -`，以字母或数字开头，最长 64 个字符；文件夹名不能以 `.yaml` 结尾。
+- 只有完整名字相同才算覆盖自带片段：`action/elvin/slow-3s` 不会替换自带的 `action/slow-3s`。
+- 子文件夹里的片段改动也会被热重载。指向 `data/snippets` 以外的符号链接不会被读取。
+- 「预设」页按文件夹分组显示；「复制为新预设」时名字里写 `文件夹/名`，会自动建文件夹；删掉文件夹里最后一个预设时，空文件夹也一起删掉。
+
 ## 查一个请求会得到什么
 
 ```bash

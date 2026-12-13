@@ -183,6 +183,9 @@ textarea.yaml { width: 100%; min-height: 160px; resize: vertical; tab-size: 2; w
 .nav-list { list-style: none; margin: 0; padding: 0; }
 .nav-list li { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
 .nav-list li:hover { background: var(--panel); }
+.nav-list li.folder { cursor: default; padding-top: 8px; color: var(--muted); font-size: 0.9em; }
+.nav-list li.folder:hover { background: none; }
+.nav-list li.nested { padding-left: 20px; }
 .nav-list li.active { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); font-weight: 600; }
 .side form { margin: 0; }
 .side form input { flex: 1; }

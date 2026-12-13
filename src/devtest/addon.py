@@ -357,9 +357,7 @@ class DevtestAddon:
         if rulesets is None:
             rulesets = self._watched
         paths.extend(self.data.ruleset_path(n) for n in rulesets)
-        for root in self.data.library().roots:
-            if root.is_dir():
-                paths.extend(sorted(root.glob("*/*.yaml")))
+        paths.extend(self.data.library().files())  # sub-folders included
         return tuple(self._stat(path) for path in paths)
 
     async def _watch(self) -> None:

@@ -1415,6 +1415,21 @@ function problemsList(problems, onLine, file) {
 // ---------------------------------------------------------------- 片段库 (snippets)
 
 const KIND_TITLE = { match: t("匹配"), action: t("故障"), combo: t("组合") };
+// A preset name may hold folders (elvin/retry-503); each part is encoded on its own.
+const snippetUrl = (kind, name) => `/api/snippets/${kind}/${name.split("/").map(enc).join("/")}`;
+
+// The presets of one kind: those at the top first, then one group per folder.
+function presetGroups(list) {
+  const groups = new Map([["", []]]);
+  for (const s of list) {
+    const slash = s.name.lastIndexOf("/");
+    const folder = slash < 0 ? "" : s.name.slice(0, slash);
+    if (!groups.has(folder)) groups.set(folder, []);
+    groups.get(folder).push({ ...s, label: s.name.slice(slash + 1) });
+  }
+  const folders = [...groups.keys()].filter(Boolean).sort();
+  return [["", groups.get("")], ...folders.map((f) => [f, groups.get(f)])];
+}
 
 async function snippetsPage(main, life) {
   let lists = { match: [], action: [], combo: [] };
@@ -1457,15 +1472,18 @@ async function snippetsPage(main, life) {
           h(
             "ul",
             { class: "nav-list" },
-            (lists[kind] || []).map((s) =>
-              h(
-                "li",
-                { class: open && open.kind === kind && open.name === s.name ? "active" : "", onclick: () => show(kind, s.name) },
-                h("span", { class: `chip ${kind}` }, s.name),
-                spacer(),
-                s.source === "user" ? h("span", { class: "dot user", title: s.replaces_builtin ? t("自定义（覆盖内置）") : t("自定义") }) : null,
+            presetGroups(lists[kind] || []).flatMap(([folder, items]) => [
+              folder ? h("li", { class: "folder", title: folder }, `${folder}/`) : null,
+              ...items.map((s) =>
+                h(
+                  "li",
+                  { class: [folder ? "nested" : "", open && open.kind === kind && open.name === s.name ? "active" : ""].filter(Boolean).join(" "), onclick: () => show(kind, s.name) },
+                  h("span", { class: `chip ${kind}`, title: s.name }, s.label),
+                  spacer(),
+                  s.source === "user" ? h("span", { class: "dot user", title: s.replaces_builtin ? t("自定义（覆盖内置）") : t("自定义") }) : null,
+                ),
               ),
-            ),
+            ]),
           ),
         ),
       ),
@@ -1474,7 +1492,7 @@ async function snippetsPage(main, life) {
 
   async function show(kind, name, { force = false } = {}) {
     if (!force && open && open.dirty && !confirm(t("有未保存的修改，确定放弃？"))) return;
-    const result = await api("GET", `/api/snippets/${kind}/${enc(name)}`);
+    const result = await api("GET", snippetUrl(kind, name));
     if (life.ended) return;
     if (!result.ok) return failed(result);
     open = { ...result.data, dirty: false, saving: false };
@@ -1517,7 +1535,7 @@ async function snippetsPage(main, life) {
     saving.saving = true;
     renderDetail();
     const sent = saving.text;
-    const result = await api("PUT", `/api/snippets/${saving.kind}/${enc(saving.name)}`, { text: sent, version: saving.version });
+    const result = await api("PUT", snippetUrl(saving.kind, saving.name), { text: sent, version: saving.version });
     saving.saving = false;
     if (life.ended || open !== saving) return;
     renderDetail();
@@ -1540,9 +1558,9 @@ async function snippetsPage(main, life) {
 
   async function duplicate() {
     const source = open;
-    const name = (prompt(t("新预设名称"), `${source.name}-copy`) || "").trim();
+    const name = (prompt(t("新预设名称（用 / 分文件夹）"), `${source.name}-copy`) || "").trim();
     if (!name) return;
-    const result = await api("PUT", `/api/snippets/${source.kind}/${enc(name)}`, { text: source.text, version: null });
+    const result = await api("PUT", snippetUrl(source.kind, name), { text: source.text, version: null });
     if (life.ended) return;
     if (!result.ok) return failed(result);
     await load();
@@ -1552,7 +1570,7 @@ async function snippetsPage(main, life) {
 
   async function remove() {
     if (!confirm(t("删除预设 {0} · {1}？", KIND_TITLE[open.kind], open.name))) return;
-    const result = await api("DELETE", `/api/snippets/${open.kind}/${enc(open.name)}`, { version: open.version });
+    const result = await api("DELETE", snippetUrl(open.kind, open.name), { version: open.version });
     if (life.ended) return;
     if (result.status === 422) {
       open.problems = result.data.problems;

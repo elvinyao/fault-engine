@@ -11,6 +11,7 @@ data/
   profiles/<名>.yaml                        启动配置
   rules/<规则集>.yaml                        规则
   snippets/{match,action,combo}/<名>.yaml   自己的片段
+  snippets/{match,action,combo}/<文件夹>/<名>.yaml   可以再分子文件夹（最多 3 层）
   logs/<配置名>/                             每个配置的日志
   logs/ui.log                               网页界面自己的日志
   mitmproxy/                                mitmproxy 生成的 CA（拦截 HTTPS 用）

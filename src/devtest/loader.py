@@ -5,6 +5,7 @@ Layout (all optional except what a profile references)::
     <data>/rules/<ruleset>.yaml
     <data>/profiles/<profile>.yaml
     <data>/snippets/{match,action,combo}/<name>.yaml   (user snippets win over built-ins)
+    <data>/snippets/{match,action,combo}/<folder>/.../<name>.yaml   (up to 3 folders deep)
     <data>/logs/<profile>/
 """
 
@@ -25,7 +26,12 @@ from devtest.model import NAME, Match, Profile, Rule, Ruleset, Step
 from devtest.yamlio import ConfigError, Document, DocumentView, Problem
 
 SNIPPET_KINDS = ("match", "action", "combo")
-SNIPPET_NAME = re.compile(r"(match|action|combo)/([a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})")
+SNIPPET_SEGMENT = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}"
+SNIPPET_FOLDERS = 3  # how deep user snippets may sit below snippets/<kind>/
+# The name of a snippet within its kind: optional folders, then the file name without .yaml.
+SNIPPET_PATH = re.compile(rf"(?:{SNIPPET_SEGMENT}/){{0,{SNIPPET_FOLDERS}}}{SNIPPET_SEGMENT}")
+SNIPPET_NAME = re.compile(rf"(match|action|combo)/({SNIPPET_PATH.pattern})")
+_SEGMENT = re.compile(SNIPPET_SEGMENT)
 MAX_EXPANDED_STEPS = 1000
 MAX_MATCHES = 64
 COMBO_KEYS = frozenset({"scope", "trigger", "sequence", "after_sequence"})
@@ -35,29 +41,87 @@ def builtin_snippets() -> Path:
     return Path(str(resources.files("devtest") / "presets" / "snippets"))
 
 
+def _folder_name(segment: str) -> bool:
+    # A folder named like a snippet file would make "a.yaml" both a file and a folder.
+    return bool(_SEGMENT.fullmatch(segment)) and not segment.endswith(".yaml")
+
+
+def valid_snippet_name(name: str) -> bool:
+    """Whether ``name`` (within a kind, e.g. ``elvin/retry-503``) is a usable snippet name."""
+    if not SNIPPET_PATH.fullmatch(name):
+        return False
+    return all(_folder_name(folder) for folder in name.split("/")[:-1])
+
+
+def split_snippet(full: str) -> tuple[str, str] | None:
+    """``kind/name`` split into its kind and name, or None when it is not a snippet name."""
+    found = SNIPPET_NAME.fullmatch(full)
+    if not found or not valid_snippet_name(found.group(2)):
+        return None
+    return found.group(1), found.group(2)
+
+
+def snippet_file(root: Path, kind: str, name: str) -> Path | None:
+    """Where ``kind/name`` lives under ``root``; None when the name is invalid or the path
+    leads out of ``root`` (through a symlink)."""
+    if kind not in SNIPPET_KINDS or not valid_snippet_name(name):
+        return None
+    candidate = root / kind / f"{name}.yaml"
+    try:
+        inside = candidate.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):  # unreadable link, symlink loop
+        return None
+    return candidate if inside else None
+
+
+def snippet_files(root: Path, kind: str) -> dict[str, Path]:
+    """``kind/name`` → file for every snippet under ``root/kind``, sub-folders included."""
+    found: dict[str, Path] = {}
+
+    def walk(folder: Path, prefix: str, depth: int) -> None:
+        try:
+            entries = sorted(folder.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if entry.is_dir():
+                if depth < SNIPPET_FOLDERS and _folder_name(entry.name):
+                    walk(entry, f"{prefix}{entry.name}/", depth + 1)
+            elif entry.suffix == ".yaml" and _SEGMENT.fullmatch(entry.stem) and entry.is_file():
+                name = f"{prefix}{entry.stem}"
+                if snippet_file(root, kind, name) is not None:
+                    found[f"{kind}/{name}"] = entry
+
+    if (root / kind).is_dir():
+        walk(root / kind, "", 0)
+    return found
+
+
 @dataclass
 class SnippetLibrary:
-    """Looks snippets up by ``kind/name``: user directories first, then built-ins."""
+    """Looks snippets up by ``kind/name``: user directories first, then built-ins.
+
+    A name may hold folders (``action/elvin/retry-503`` is
+    ``snippets/action/elvin/retry-503.yaml``); a user snippet replaces a built-in of the
+    same full name only."""
 
     roots: list[Path] = field(default_factory=list)
 
     def path(self, name: str) -> Path | None:
-        found = SNIPPET_NAME.fullmatch(name)
+        found = split_snippet(name)
         if not found:
             return None
         for root in self.roots:
-            candidate = root / found.group(1) / f"{found.group(2)}.yaml"
-            if candidate.is_file():
+            candidate = snippet_file(root, *found)
+            if candidate is not None and candidate.is_file():
                 return candidate
         return None
 
     def names(self, kind: str) -> list[str]:
         seen: dict[str, Path] = {}
         for root in self.roots:
-            folder = root / kind
-            if folder.is_dir():
-                for item in sorted(folder.glob("*.yaml")):
-                    seen.setdefault(f"{kind}/{item.stem}", item)
+            for name, path in snippet_files(root, kind).items():
+                seen.setdefault(name, path)
         return sorted(seen)
 
     def raw(self, name: str) -> Any:
@@ -68,8 +132,8 @@ class SnippetLibrary:
 
     def files(self) -> Iterable[Path]:
         for root in self.roots:
-            if root.is_dir():
-                yield from sorted(root.glob("*/*.yaml"))
+            for kind in SNIPPET_KINDS:
+                yield from snippet_files(root, kind).values()
 
 
 class _Expansion:

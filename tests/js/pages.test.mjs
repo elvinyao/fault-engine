@@ -446,6 +446,38 @@ test("snippets: three columns, user snippets edit and copy", async () => {
   assert.equal(put.body.version, null);
 });
 
+test("snippets: presets in sub-folders are grouped by folder and opened by their path", async () => {
+  const nested = { kind: "action", name: "elvin/http/retry 503", source: "user", text: "action: respond\nstatus: 503\n", version: "n1", data: {}, problems: [] };
+  answerOverride = (method, url) => {
+    if (method === "GET" && url === "/api/snippets") {
+      return [200, { match: [], combo: [], action: [
+        { name: "500-internal", source: "builtin", replaces_builtin: false },
+        { name: "elvin/http/retry 503", folder: "elvin/http", source: "user", replaces_builtin: false },
+        { name: "elvin/slow", folder: "elvin", source: "user", replaces_builtin: false },
+      ] }];
+    }
+    if (url === "/api/snippets/action/elvin/http/retry%20503") return [200, nested];
+    return answer(method, url);
+  };
+  try {
+    await open("#/snippets");
+    const rows = all(".column")[1].querySelectorAll("li").map((li) => [li.className, li.textContent.trim()]);
+    assert.deepEqual(rows, [
+      ["", "500-internal"],
+      ["folder", "elvin/"],
+      ["nested", "slow"],
+      ["folder", "elvin/http/"],
+      ["nested", "retry 503"],
+    ]);
+    byText(".chip", "retry 503").click();
+    await settle();
+    assert.equal(env.calls.findLast((c) => c.method === "GET").url, "/api/snippets/action/elvin/http/retry%20503");
+    assert.match(main().querySelector(".detail h2").textContent, /elvin\/http\/retry 503$/);
+  } finally {
+    answerOverride = null;
+  }
+});
+
 test("snippets: the addon's source is highlighted and read-only under its fold", async () => {
   await open("#/snippets");
   const fold = main().querySelector("details.sources");

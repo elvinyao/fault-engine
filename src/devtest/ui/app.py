@@ -30,7 +30,13 @@ from aiohttp import web
 
 from devtest import reqlog, verify, yamlio
 from devtest.launch import addon_script, mitmdump_argv, shell_line
-from devtest.loader import SNIPPET_KINDS, DataDir, builtin_snippets
+from devtest.loader import (
+    SNIPPET_KINDS,
+    DataDir,
+    builtin_snippets,
+    snippet_files,
+    valid_snippet_name,
+)
 from devtest.model import NAME, Profile, ReverseMode
 from devtest.procman import ProcessError, ProcessManager
 from devtest.templates import TEMPLATES, create_profile, load_template, templates_dir
@@ -520,7 +526,7 @@ async def delete_ruleset(request: web.Request) -> web.Response:
 
 def _snippet_id(request: web.Request) -> tuple[str, str]:
     kind, name = request.match_info["kind"], request.match_info["name"]
-    if kind not in SNIPPET_KINDS or not NAME.fullmatch(name):
+    if kind not in SNIPPET_KINDS or not valid_snippet_name(name):
         raise NotFound("unknown snippet")
     return kind, name
 
@@ -573,9 +579,9 @@ def _scripts(data: DataDir) -> dict[str, Path]:
         if "_mitmdump" not in relative.parts:
             found[f"devtest/{relative.as_posix()}"] = path
     for root, label in ((builtin_snippets(), "builtin"), (data.snippets, "user")):
-        if root.is_dir():
-            for path in sorted(root.glob("*/*.yaml")):
-                found[f"snippets/{label}/{path.parent.name}/{path.name}"] = path
+        for kind in SNIPPET_KINDS:
+            for name, path in snippet_files(root, kind).items():
+                found[f"snippets/{label}/{name}.yaml"] = path
     return found
 
 
@@ -993,10 +999,12 @@ def create_app(settings: Settings, procs: ProcessManager | None = None) -> web.A
     r.add_delete("/api/rulesets/{name}", delete_ruleset)
     r.add_post("/api/rulesets/{name}/check", check_ruleset)
     r.add_get("/api/snippets", list_snippets)
-    r.add_get("/api/snippets/{kind}/{name}", get_snippet)
-    r.add_put("/api/snippets/{kind}/{name}", put_snippet)
-    r.add_delete("/api/snippets/{kind}/{name}", delete_snippet)
-    r.add_post("/api/snippets/{kind}/{name}/check", check_snippet_text)
+    # A name may hold folders (action/elvin/retry-503); /check is POST only, so a snippet
+    # that is itself called "check" is still reachable with the other methods.
+    r.add_get("/api/snippets/{kind}/{name:.+}", get_snippet)
+    r.add_put("/api/snippets/{kind}/{name:.+}", put_snippet)
+    r.add_delete("/api/snippets/{kind}/{name:.+}", delete_snippet)
+    r.add_post("/api/snippets/{kind}/{name:.+}/check", check_snippet_text)
     r.add_get("/api/scripts", list_scripts)
     r.add_get("/api/scripts/{id:.+}", get_script)
     r.add_get("/api/requests", recent_requests)

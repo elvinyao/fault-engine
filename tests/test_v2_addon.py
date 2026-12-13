@@ -125,6 +125,22 @@ def test_reload_watches_rulesets_a_rejected_profile_adds(tmp_path):
         assert addon.engine is not None and [r.id for r in addon.engine.plan.rules] == ["r", "x"]
 
 
+def test_reload_watches_snippets_in_sub_folders(tmp_path):
+    rules = "version: 2\nrules:\n  - id: r\n    sequence: [{use: action/elvin/fail}]\n"
+    path = data_dir(tmp_path, rules)
+    snippet = tmp_path / "snippets" / "action" / "elvin" / "fail.yaml"
+    snippet.parent.mkdir(parents=True)
+    snippet.write_text("action: respond\nstatus: 503\n")
+    addon = DevtestAddon()
+    with taddons.context(addon) as tctx:
+        tctx.configure(addon, devtest_profile=str(path))
+        assert addon.engine is not None
+        first = addon.engine.plan.version
+        touch(snippet, "action: respond\nstatus: 502\n")
+        assert addon._current_signature() != addon._signature
+        assert addon.reload().error is None and addon.engine.plan.version > first
+
+
 def test_changing_modes_needs_a_restart(tmp_path):
     path = data_dir(tmp_path)
     addon = DevtestAddon()

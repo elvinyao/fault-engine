@@ -215,7 +215,7 @@ export const MESSAGES = {
   "自定义（覆盖内置）": ["カスタム（組み込みを上書き）", "Custom (replaces built-in)"],
   "自定义": ["カスタム", "Custom"],
   "复制为新预设": ["新しいプリセットとしてコピー", "Copy as new preset"],
-  "新预设名称": ["新しいプリセット名", "New preset name"],
+  "新预设名称（用 / 分文件夹）": ["新しいプリセット名（/ でフォルダーに分けます）", "New preset name (use / for folders)"],
   "删除预设 {0} · {1}？": ["プリセット {0} · {1} を削除しますか？", "Delete preset {0} · {1}?"],
 
   // ---- requests page

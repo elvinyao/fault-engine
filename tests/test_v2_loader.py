@@ -5,7 +5,14 @@ from pathlib import Path
 import pytest
 
 from devtest import yamlio
-from devtest.loader import DataDir, SnippetLibrary, check_snippet, parse_ruleset
+from devtest.loader import (
+    DataDir,
+    SnippetLibrary,
+    check_snippet,
+    parse_ruleset,
+    snippet_file,
+    split_snippet,
+)
 from devtest.model import Respond, Truncate
 from devtest.yamlio import ConfigError, Document
 
@@ -116,6 +123,89 @@ def test_snippet_name_cannot_traverse(data, tmp_path):
     write(tmp_path, "secret.yaml", "action: passthrough\n")
     with pytest.raises(ConfigError, match="unknown snippet"):
         parse(data, "rules:\n  - id: a\n    sequence:\n      - {use: action/../../secret}\n")
+
+
+def test_snippets_in_sub_folders_are_used_by_their_path(data, tmp_path):
+    write(tmp_path, "snippets/action/elvin/retry-503.yaml", "action: respond\nstatus: 503\n")
+    write(tmp_path, "snippets/match/team/api/orders.yaml", "path: /orders\n")
+    write(
+        tmp_path, "snippets/combo/a/b/c/deep.yaml", "sequence: [{action: respond, status: 504}]\n"
+    )
+    ruleset = parse(
+        data,
+        "rules:\n  - id: a\n    match: {use: match/team/api/orders}\n"
+        "    sequence: [{use: action/elvin/retry-503}]\n"
+        "  - id: b\n    use: combo/a/b/c/deep\n",
+    )
+    first, second = ruleset.rules
+    assert first.match[0].path == "/orders"
+    step = first.sequence[0].actions[0]
+    assert isinstance(step, Respond) and step.status == 503
+    assert second.sequence[0].actions[0].status == 504
+    lib = data.library()
+    assert "action/elvin/retry-503" in lib.names("action")
+    assert "match/team/api/orders" in lib.names("match")
+    assert tmp_path / "snippets/action/elvin/retry-503.yaml" in set(lib.files())
+
+
+def test_a_nested_user_snippet_does_not_replace_a_built_in_of_the_same_file_name(tmp_path):
+    builtin, user = tmp_path / "builtin", tmp_path / "user"
+    write(builtin, "action/x.yaml", "action: respond\nstatus: 500\n")
+    write(user, "action/mine/x.yaml", "action: respond\nstatus: 502\n")
+    lib = SnippetLibrary([user, builtin])
+    assert lib.raw("action/x")["status"] == 500
+    assert lib.raw("action/mine/x")["status"] == 502
+    assert lib.names("action") == ["action/mine/x", "action/x"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "action/../secret",
+        "action/elvin/../../secret",
+        "action/./x",
+        "action//x",
+        "action/x/",
+        "action//etc/passwd",
+        "action/.hidden/x",
+        "action/a/b/c/d/too-deep",  # four folders
+        "action/x.yaml/y",  # a folder named like a snippet file
+        "action\\x",
+        "action/a b/x",
+    ],
+)
+def test_bad_snippet_paths_are_refused(data, tmp_path, name):
+    write(tmp_path, "secret.yaml", "action: passthrough\n")
+    write(tmp_path, "snippets/secret.yaml", "action: passthrough\n")
+    write(tmp_path, "snippets/action/a/b/c/d/too-deep.yaml", "action: passthrough\n")
+    write(tmp_path, "snippets/action/x.yaml/y.yaml", "action: passthrough\n")
+    write(tmp_path, "snippets/action/.hidden/x.yaml", "action: passthrough\n")
+    assert split_snippet(name) is None
+    assert data.library().path(name) is None
+    with pytest.raises(ConfigError, match="unknown snippet|must name a action snippet"):
+        parse(data, f"rules:\n  - id: a\n    sequence:\n      - {{use: '{name}'}}\n")
+    names = data.library().names("action")
+    assert not [n for n in names if "too-deep" in n or "hidden" in n or "x.yaml" in n]
+
+
+def test_snippet_symlinks_out_of_the_snippets_folder_are_ignored(data, tmp_path):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    write(outside, "x.yaml", "action: respond\nstatus: 418\n")
+    folder = tmp_path / "snippets" / "action" / "linked"
+    folder.symlink_to(outside, target_is_directory=True)
+    (tmp_path / "snippets" / "action" / "one.yaml").symlink_to(outside / "x.yaml")
+    # A link that stays inside the snippets folder is fine.
+    (tmp_path / "snippets" / "action" / "alias.yaml").symlink_to(
+        tmp_path / "snippets" / "action" / "503-retry-after.yaml"
+    )
+    lib = data.library()
+    assert lib.path("action/linked/x") is None and lib.path("action/one") is None
+    assert snippet_file(data.snippets, "action", "linked/x") is None
+    assert lib.raw("action/alias")["status"] == 503
+    names = lib.names("action")
+    assert "action/linked/x" not in names and "action/one" not in names
+    assert "action/alias" in names
+    assert outside / "x.yaml" not in set(lib.files())
 
 
 def test_validation_error_line_after_expansion(data):

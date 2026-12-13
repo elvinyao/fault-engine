@@ -99,6 +99,34 @@ def test_validate_reports_every_problem_with_its_line(tmp_path: Path):
     assert result.stdout == ""
 
 
+def test_validate_reads_snippet_sub_folders(tmp_path: Path):
+    data = make_data(tmp_path, RULES)
+    nested = data / "snippets" / "action" / "elvin" / "retry-503.yaml"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("action: respond\nstatus: 503\n")
+    # A sub-folder called "rules" under a snippet kind is still a snippet folder.
+    odd = data / "snippets" / "match" / "rules" / "orders.yaml"
+    odd.parent.mkdir(parents=True)
+    odd.write_text("path: /orders\n")
+    (data / "rules" / "uses.yaml").write_text(
+        "version: 2\nrules:\n  - id: n\n    match: {use: match/rules/orders}\n"
+        "    sequence: [{use: action/elvin/retry-503}]\n"
+    )
+    result = run("validate", "--data", data)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "valid: 1 profiles, 2 rulesets, 4 rules, 2 snippets"
+    assert run("validate", nested).returncode == 0
+    assert run("validate", odd).returncode == 0
+    deep = data / "snippets" / "action" / "a" / "b" / "c" / "d" / "deep.yaml"
+    deep.parent.mkdir(parents=True)
+    deep.write_text("action: respond\nstatus: 503\n")
+    result = run("validate", "--data", data)
+    assert result.returncode == 2
+    assert "snippets/action/a/b/c/d/deep.yaml: not loaded" in result.stderr
+    result = run("validate", deep)
+    assert result.returncode == 2 and "at most 3 folders deep" in result.stderr
+
+
 def test_validate_single_files_and_v1_hint(tmp_path: Path):
     data = make_data(tmp_path, RULES)
     assert run("validate", data / "rules" / "main.yaml").returncode == 0

@@ -235,7 +235,12 @@ async def test_rulesets(ui):
 
 async def test_snippets(ui):
     listed = await ui.call("GET", "/api/snippets")
-    entry = {"name": "503-retry-after", "source": "builtin", "replaces_builtin": False}
+    entry = {
+        "name": "503-retry-after",
+        "folder": "",
+        "source": "builtin",
+        "replaces_builtin": False,
+    }
     assert entry in listed["action"]
     builtin = await ui.call("GET", "/api/snippets/action/503-retry-after")
     assert builtin["source"] == "builtin" and builtin["version"] is None
@@ -251,7 +256,7 @@ async def test_snippets(ui):
     )
     assert saved["reloaded"] == []
     listed = await ui.call("GET", "/api/snippets")
-    entry = {"name": "503-retry-after", "source": "user", "replaces_builtin": True}
+    entry = {"name": "503-retry-after", "folder": "", "source": "user", "replaces_builtin": True}
     assert entry in listed["action"]
     path = "/api/snippets/action/503-retry-after"
     assert (await ui.call("GET", path))["source"] == "user"
@@ -259,6 +264,72 @@ async def test_snippets(ui):
     await ui.call("DELETE", path, {"version": None}, 404)  # builtin
     await ui.call("GET", "/api/snippets/thing/503", status=404)
     await ui.call("GET", "/api/snippets/action/nope", status=404)
+
+
+async def test_snippets_in_sub_folders(ui):
+    text = "action: respond\nstatus: 503\n"
+    path = "/api/snippets/action/elvin/retry-503"
+    check = await ui.call("POST", f"{path}/check", {"text": text})
+    assert check["problems"] == []
+    saved = await ui.call("PUT", path, {"text": text, "version": None})
+    assert (ui.data.snippets / "action" / "elvin" / "retry-503.yaml").read_text() == text
+    listed = await ui.call("GET", "/api/snippets")
+    entry = {"name": "elvin/retry-503", "folder": "elvin", "source": "user"}
+    assert {**entry, "replaces_builtin": False} in listed["action"]
+    shown = await ui.call("GET", path)
+    assert shown["name"] == "elvin/retry-503" and shown["source"] == "user"
+    # Rules reference it by its path; a change that would break them is refused.
+    (ui.data.rules / "main.yaml").write_text(
+        "version: 2\nrules:\n  - id: r\n    sequence: [{use: action/elvin/retry-503}]\n"
+    )
+    await ui.call("DELETE", path, {"version": saved["version"]}, 422)
+    (ui.data.rules / "main.yaml").write_text("version: 2\nrules: []\n")
+    # A preset may itself be called "check": only POST .../check means checking.
+    await ui.call("PUT", "/api/snippets/action/elvin/deep/check", {"text": text, "version": None})
+    assert (await ui.call("GET", "/api/snippets/action/elvin/deep/check"))[
+        "name"
+    ] == "elvin/deep/check"
+    ids = [s["id"] for s in await ui.call("GET", "/api/scripts")]
+    assert "snippets/user/action/elvin/retry-503.yaml" in ids
+    # Deleting the last preset of a folder removes the empty folders, not the kind folder.
+    await ui.call("DELETE", path, {"version": saved["version"]})
+    shown = await ui.call("GET", "/api/snippets/action/elvin/deep/check")
+    await ui.call("DELETE", "/api/snippets/action/elvin/deep/check", {"version": shown["version"]})
+    assert not (ui.data.snippets / "action" / "elvin").exists()
+    assert (ui.data.snippets / "action").is_dir()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "..%2F..%2Frules%2Fmain",
+        "%2E%2E/%2E%2E/rules/main",
+        "elvin/%2E%2E/%2E%2E/%2E%2E/rules/main",
+        "%2Fetc%2Fpasswd",
+        "a/b/c/d/too-deep",
+        "x.yaml/y",
+        ".hidden/x",
+        "a%5Cb",
+    ],
+)
+async def test_snippet_paths_cannot_leave_the_snippets_folder(ui, name):
+    before = sorted(p for p in ui.data.root.rglob("*") if p.is_file())
+    body = {"text": "action: respond\nstatus: 500\n", "version": None}
+    response = await ui.client.request("PUT", f"/api/snippets/action/{name}", json=body)
+    assert response.status == 404, await response.text()
+    response = await ui.client.request("GET", f"/api/snippets/action/{name}")
+    assert response.status == 404
+    assert sorted(p for p in ui.data.root.rglob("*") if p.is_file()) == before
+
+
+async def test_a_symlinked_snippet_folder_cannot_be_written_through(ui, tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (ui.data.snippets / "action").mkdir(parents=True, exist_ok=True)
+    (ui.data.snippets / "action" / "linked").symlink_to(outside, target_is_directory=True)
+    body = {"text": "action: respond\nstatus: 500\n", "version": None}
+    await ui.call("PUT", "/api/snippets/action/linked/x", body, 404)
+    assert list(outside.iterdir()) == []
 
 
 async def test_a_snippet_change_that_breaks_a_ruleset_is_refused(ui):

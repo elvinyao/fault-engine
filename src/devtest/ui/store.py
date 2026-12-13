@@ -22,6 +22,9 @@ from devtest.loader import (
     check_snippet,
     parse_profile,
     parse_ruleset,
+    snippet_file,
+    split_snippet,
+    valid_snippet_name,
 )
 from devtest.model import NAME, Profile, Ruleset
 from devtest.plan import compile_plan
@@ -118,12 +121,12 @@ class _Library(SnippetLibrary):
             text = self.changes[name]
             if text is not None:
                 return _document(text, name).data
+            found = split_snippet(name)
             for root in self.roots:
-                if root == self.user:
+                if root == self.user or found is None:
                     continue
-                kind, _, stem = name.partition("/")
-                candidate = root / kind / f"{stem}.yaml"
-                if candidate.is_file():
+                candidate = snippet_file(root, *found)
+                if candidate is not None and candidate.is_file():
                     return yamlio.load(candidate, name).data
             raise KeyError(name)
         return super().raw(name)
@@ -344,8 +347,12 @@ class Store:
     def _snippet_path(self, kind: str, name: str) -> Path:
         if kind not in SNIPPET_KINDS:
             raise NotFound("unknown snippet kind")
-        _name(name, "snippet")
-        return self.data.snippets / kind / f"{name}.yaml"
+        if not valid_snippet_name(name):
+            raise NotFound("invalid snippet name")
+        path = snippet_file(self.data.snippets, kind, name)
+        if path is None:
+            raise NotFound("snippet path leads out of the snippets folder")
+        return path
 
     def snippets(self) -> dict[str, list[dict[str, Any]]]:
         builtin = SnippetLibrary([builtin_snippets()])
@@ -357,6 +364,8 @@ class Store:
             out[kind] = [
                 {
                     "name": full.partition("/")[2],
+                    # "" at the top of the kind, else e.g. "elvin" or "elvin/http"
+                    "folder": full.partition("/")[2].rpartition("/")[0],
                     "source": "user" if full in users else "builtin",
                     "replaces_builtin": full in users and full in builtins,
                 }
@@ -368,8 +377,9 @@ class Store:
         display = f"snippets/{kind}/{name}.yaml"
         shown = _show(self._snippet_path(kind, name), display)
         source = "user"
-        if shown is None:
-            shown = _show(builtin_snippets() / kind / f"{name}.yaml", display)
+        builtin = snippet_file(builtin_snippets(), kind, name)
+        if shown is None and builtin is not None:
+            shown = _show(builtin, display)
             source = "builtin"
         if shown is None:
             raise NotFound(f"snippet {kind}/{name} not found")
@@ -420,7 +430,7 @@ class Store:
         path = self._snippet_path(kind, name)
         self.check_snippet(kind, name, text)
         self._check_version(_file_version(path), version)
-        yamlio.atomic_write(path, text)
+        yamlio.atomic_write(path, text)  # creates the sub-folders it needs
         return version_of(text)
 
     def delete_snippet(self, kind: str, name: str, version: str | None) -> None:
@@ -431,3 +441,12 @@ class Store:
         self._check_version(current, version)
         self.check_snippet(kind, name, None)
         path.unlink()
+        # Folders that only held this snippet go too; the kind folder stays.
+        top = self.data.snippets / kind
+        folder = path.parent
+        while folder != top and top in folder.parents:
+            try:
+                folder.rmdir()
+            except OSError:  # not empty
+                break
+            folder = folder.parent
