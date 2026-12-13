@@ -169,7 +169,19 @@ function whenText(trigger) {
 // "POST /v1/orders 及子路径：第 3 次起，每次先等 2 秒再返回 503".
 export function ruleText(rule) {
   if (!isMapping(rule)) return "?";
-  const who = whoText(rule.match);
+  return `${whoText(rule.match)}：${doText(rule)}`;
+}
+
+// A preset's one line: who it picks, what it does, or a combo's when and what.
+export function presetText(kind, data) {
+  if (!isMapping(data)) return "";
+  if (kind === "match") return whoText(data);
+  if (kind === "action") return stepText(data);
+  return doText(data);
+}
+
+// What a rule does and when, without who it picks.
+function doText(rule) {
   const when = whenText(rule.trigger);
   const steps = Array.isArray(rule.sequence) ? rule.sequence : [];
   let what;
@@ -187,5 +199,5 @@ export function ruleText(rule) {
       what += { passthrough: "，之后放行", repeat_last: "，之后一直这样", cycle: "，之后从头循环" }[after] ?? "";
     }
   }
-  return `${who}：${when ? `${when}，` : ""}${what}`;
+  return `${when ? `${when}，` : ""}${what}`;
 }

@@ -163,7 +163,7 @@ before(async () => {
 });
 
 after(() => {
-  env.go("#/verify"); // a page with no timers, so the test process can end
+  env.go("#/snippets"); // a page with no timers, so the test process can end
 });
 
 const main = () => env.byId.main;
@@ -191,7 +191,7 @@ async function open(hash) {
 
 test("navigation prioritizes requests and configuration and keeps advanced pages accessible", async () => {
   const links = env.byId.nav.querySelectorAll("a");
-  assert.deepEqual(links.map((a) => a.textContent), ["请求", "配置", "规则", "片段库", "脚本", "验收", "日志"]);
+  assert.deepEqual(links.map((a) => a.textContent), ["请求", "代理", "规则", "预设", "日志"]);
   await open("#/rules");
   assert.equal(env.byId.nav.querySelector("a.active").textContent, "规则");
   assert.equal(env.byId.nav.querySelector("details").open, true);
@@ -416,7 +416,7 @@ test("rules: YAML view goes through the server's check", async () => {
 
 test("snippets: three columns, user snippets edit and copy", async () => {
   await open("#/snippets");
-  assert.deepEqual(all(".column h2").map((e) => e.textContent), ["匹配", "动作", "组合"]);
+  assert.deepEqual(all(".column h2").map((e) => e.textContent), ["匹配", "故障", "组合"]);
   assert.ok(main().querySelector(".dot.user"));
   byText(".chip", "slow-3s").click();
   await settle();
@@ -427,16 +427,22 @@ test("snippets: three columns, user snippets edit and copy", async () => {
   byText(".chip", "writes").click();
   await settle();
   assert.ok(main().querySelector("pre.code"), "builtin snippets are read-only");
-  byText("button", "复制为新片段").click();
+  byText("button", "复制为新预设").click();
   await settle();
   const put = env.calls.findLast((c) => c.method === "PUT");
   assert.equal(put.url, "/api/snippets/match/writes-copy");
   assert.equal(put.body.version, null);
 });
 
-test("scripts: highlighted, read-only", async () => {
-  await open("#/scripts");
+test("snippets: the addon's source is highlighted and read-only under its fold", async () => {
+  await open("#/snippets");
+  const fold = main().querySelector("details.sources");
+  assert.equal(fold.querySelector("pre.code"), null, "read only when opened");
+  fold.open = true;
+  fold.dispatchEvent(new Event("toggle"));
+  await settle();
   assert.ok(main().querySelector(".t-kw"));
+  assert.equal(all("details.sources pre.code").length, 1, "the addon only: presets show on their own");
   assert.match(main().querySelector("pre.code").textContent, /DevtestAddon/);
   assert.equal(all("textarea").length, 0);
 });
@@ -471,26 +477,13 @@ test("requests: table, live rows, filters, pause and counters", async () => {
 
   await new Promise((resolve) => setTimeout(resolve, 2100)); // the counter poll
   const counter = main().querySelector(".counters-table tbody tr");
-  assert.match(counter.textContent, /delay_before \+ respond/);
+  assert.match(counter.textContent, /全部请求.*慢响应 \+ 返回状态码/);
   counter.querySelector("button").click();
   await settle();
   assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, { rule: "r", scope: "global" });
   byText("button", "全部重置").click();
   await settle();
   assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, {});
-});
-
-test("verify: sends the form and shows the verdict and command", async () => {
-  await open("#/verify");
-  const form = main().querySelector("form");
-  change(form.querySelector('input[name="count"]'), "2");
-  change(form.querySelector('input[name="statuses"]'), "503, 200");
-  change(form.querySelector('input[name="min_interval"]'), "0.5");
-  form.dispatchEvent(new Event("submit"));
-  await settle();
-  assert.deepEqual(env.calls.findLast((c) => c.url === "/api/verify").body, { profile: "a", count: 2, statuses: "503,200", min_interval: 0.5 });
-  assert.match(main().textContent, /未通过/);
-  assert.match(main().querySelector(".command").textContent, /devtest verify/);
 });
 
 test("logs: tail, follow, search and history", async () => {
@@ -511,7 +504,7 @@ test("logs: tail, follow, search and history", async () => {
 test("leaving a page closes its live streams", async () => {
   await open("#/requests");
   assert.equal(FakeEventSource.open("/api/events").length, 1);
-  await open("#/verify");
+  await open("#/snippets");
   assert.equal(FakeEventSource.open("/api/").length, 0);
   assert.deepEqual(failures, []);
 });
@@ -595,13 +588,13 @@ test("rules: an unsaved edit holds the page until the user agrees to leave", asy
   await openRules();
   change(statusField(), "418");
   const asked = asking(false);
-  env.go("#/verify");
+  env.go("#/snippets");
   await settle();
   assert.match(asked[0], /未保存/);
   assert.equal(env.location.hash, "#/rules");
   assert.ok(main().querySelector(".card"), "still on the rules page");
   asking(true);
-  env.go("#/verify");
+  env.go("#/snippets");
   await settle();
   assert.equal(all(".card").length, 0);
 });
@@ -649,7 +642,7 @@ test("leaving a page before it has loaded draws nothing of it and leaves no stre
   release();
   await settle();
   assert.equal(main().children.length, 1);
-  assert.equal(main().querySelector("h1").textContent, "配置");
+  assert.equal(main().querySelector("h1").textContent, "代理");
   assert.equal(FakeEventSource.open("/api/logs/").length, 0);
   assert.equal(main().querySelectorAll("pre.log").length, 0);
 });
@@ -743,11 +736,11 @@ test("profiles: text typed while a save is on its way stays unsaved", async () =
   assert.equal(area().value, "name: a\n# more\n");
   assert.equal(byText("button", "保存").disabled, false);
   const asked = asking(false);
-  env.go("#/verify");
+  env.go("#/snippets");
   await settle();
   assert.match(asked[0], /未保存/);
   asking(true);
-  env.go("#/verify");
+  env.go("#/snippets");
   await settle();
   globalThis.confirm = unexpected;
 });
@@ -806,11 +799,16 @@ test("requests: create a retry scene and verify all matching statuses in this ro
     const payload = env.calls.findLast((c) => c.url === "/api/verify").body;
     assert.deepEqual(payload, { profile: "a", path: "/v1/x.2", method: "POST", since: payload.since, count: 2, statuses: "429,200" });
     assert.ok(Date.parse(payload.since) > Date.parse(old.ts));
-    await open("#/verify?run=1");
-    for (const [name, value] of [["path", "/v1/x.2"], ["since", payload.since], ["method", "POST"], ["rule", ""]]) {
-      assert.equal(main().querySelector(`input[name="${name}"]`).value, value);
+    const custom = main().querySelector("details.custom form.verify");
+    for (const [name, value] of [["path", "/v1/x.2"], ["since", payload.since], ["method", "POST"], ["rule", ""], ["count", "2"], ["statuses", "429,200"]]) {
+      assert.equal(custom.querySelector(`input[name="${name}"]`).value, value);
     }
-    await open("#/requests");
+    change(custom.querySelector('input[name="min_interval"]'), "0.5");
+    custom.dispatchEvent(new Event("submit"));
+    await settle();
+    assert.deepEqual(env.calls.findLast((c) => c.url === "/api/verify").body, { ...payload, min_interval: 0.5 });
+    assert.match(main().querySelector(".custom-check").textContent, /未通过/);
+    assert.match(main().querySelector(".custom-check .command").textContent, /devtest verify/);
     byText("button", "重新开始本轮").click();
     await settle();
     assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, { rule: "retry-1" }, "every scope of the scene's rule");
@@ -1008,7 +1006,7 @@ test("demo: sends only the fixed synthetic request and reuses its demo rule", as
   };
   try {
     await open("#/requests");
-    const launch = main().querySelector(".run-advanced button");
+    const launch = all(".run-advanced button").find((b) => b.textContent === "体验本地演示");
     assert.equal(launch.textContent, "体验本地演示");
     assert.ok(launch);
     launch.click();
@@ -1046,7 +1044,7 @@ test("rules: going from an edited form to YAML warns about comments", async () =
   } finally {
     rulesetText = RULESET_TEXT;
     asking(true);
-    env.go("#/verify");
+    env.go("#/snippets");
     await settle();
     globalThis.confirm = unexpected;
   }
@@ -1071,7 +1069,7 @@ test("rules and snippets: switching away from an edit asks first", async () => {
   assert.match(asked[0], /未保存/);
   assert.equal(main().querySelector("textarea.yaml").value, "action: delay_before\n");
   asking(true);
-  env.go("#/verify");
+  env.go("#/snippets");
   await settle();
   globalThis.confirm = unexpected;
 });

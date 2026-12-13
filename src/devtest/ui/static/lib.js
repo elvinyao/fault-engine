@@ -500,6 +500,10 @@ const HIT_OUTCOMES = {
   not_sampled: "随机没有选中",
 };
 
+export function hitOutcomeText(outcome) {
+  return HIT_OUTCOMES[outcome] ?? String(outcome ?? "");
+}
+
 export function hitText(hit) {
   if (!hit || typeof hit !== "object") return "";
   const fired = hit.outcome === "triggered" && hit.step == null ? "步骤已走完，放行" : HIT_OUTCOMES[hit.outcome] ?? hit.outcome;
