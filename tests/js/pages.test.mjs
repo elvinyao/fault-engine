@@ -315,7 +315,7 @@ test("rules: each rule says who, when and what in fixed fields, edits and saves 
   const cards = all(".card");
   assert.equal(cards.length, 2);
   assert.ok(cards[1].classList.contains("disabled"));
-  assert.match(cards[0].querySelector(".summary").textContent, /^POST \/fail：每 2 次一次，前 1 次返回 503，然后 2 次先等 1 秒再预设 500-internal，然后 1 次预设 slow-3s，之后一直这样$/);
+  assert.match(cards[0].querySelector(".summary").textContent, /^POST \/fail：每 2 次有一次，前 1 次返回 503，然后 2 次先等 1 秒再预设 500-internal，然后 1 次预设 slow-3s，之后一直这样$/);
   assert.deepEqual(cards[0].querySelectorAll("h3").map((x) => x.textContent), ["哪些请求", "什么时候", "做什么"]);
   assert.deepEqual(cards[0].querySelectorAll("select.action").map((s) => s.value), ["respond", "delay_before", "use:action/500-internal", "use:action/slow-3s"]);
   assert.equal(cards[1].querySelectorAll(".condition").length, 2);
@@ -400,7 +400,7 @@ test("rules: conditions, when, stacking and more options are all fixed controls"
   const phase = card().querySelector('.more [data-path="rules.0.phase"] input');
   phase.checked = true;
   phase.dispatchEvent(new Event("change"));
-  assert.match(card().querySelector(".summary").textContent, /^POST \/fail 及子路径（预设 writes，另有条件）：最初 30 秒内，第 3 次起，每 2 次一次，约 25% 的请求，前 1 次先等 1 秒再返回 503/);
+  assert.match(card().querySelector(".summary").textContent, /^POST \/fail 及子路径（预设 writes，另有条件）：最初 30 秒内，第 3 次起，每 2 次有一次，约 25% 的请求，前 1 次先等 1 秒再返回 503/);
   byText("button", "保存").click();
   await settle();
   const rule = env.calls.findLast((c) => c.method === "PUT").body.data.rules[0];

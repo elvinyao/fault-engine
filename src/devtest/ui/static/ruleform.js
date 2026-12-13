@@ -105,7 +105,12 @@ export function switchAction(action, to) {
 
 // ---------------------------------------------------------------- summary
 
-const seconds = (value) => (typeof value === "number" ? `${value} 秒` : `${value ?? "?"} `);
+const UNITS = { ms: "毫秒", s: "秒", m: "分钟", h: "小时" };
+const seconds = (value) => {
+  if (typeof value === "number") return `${value} 秒`;
+  const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(String(value ?? "").trim());
+  return m ? `${m[1]} ${UNITS[m[2]]}` : `${value ?? "?"} `;
+};
 
 export function actionText(action) {
   if (!isMapping(action)) return "?";
@@ -161,7 +166,7 @@ function whenText(trigger) {
     if (isMapping(w.cycle)) parts.push(`开 ${seconds(w.cycle.on)}、关 ${seconds(w.cycle.off)}循环`);
   }
   if (Number.isInteger(trigger.start_at) && trigger.start_at > 1) parts.push(`第 ${trigger.start_at} 次起`);
-  if (Number.isInteger(trigger.every_nth) && trigger.every_nth > 1) parts.push(`每 ${trigger.every_nth} 次一次`);
+  if (Number.isInteger(trigger.every_nth) && trigger.every_nth > 1) parts.push(`每 ${trigger.every_nth} 次有一次`);
   if (typeof trigger.probability === "number" && trigger.probability < 1) parts.push(`约 ${Math.round(trigger.probability * 1000) / 10}% 的请求`);
   return parts.join("，");
 }
@@ -193,6 +198,10 @@ function doText(rule) {
     const after = rule.after_sequence ?? "passthrough";
     const times = (step) => (isMapping(step) && Number.isInteger(step.repeat) ? step.repeat : 1);
     if (steps.length === 1 && times(steps[0]) === 1 && after !== "passthrough") {
+      // Sampled ("每 2 次有一次", "约 25% 的请求") reads on into the step with no comma.
+      const sampled = (Number.isInteger(rule.trigger?.every_nth) && rule.trigger.every_nth > 1) ||
+        (typeof rule.trigger?.probability === "number" && rule.trigger.probability < 1);
+      if (sampled) return `${when}${stepText(steps[0])}`;
       what = `每次${stepText(steps[0])}`;
     } else {
       what = steps.map((step, i) => `${i ? "然后" : "前"} ${times(step)} 次${stepText(step)}`).join("，");
