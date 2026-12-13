@@ -22,3 +22,5 @@ CLAUDE.local.md
 
 # Raw hook event trails (keep .gitkeep; commit summarized logs in docs/sessions/*.md)
 docs/sessions/raw/*.jsonl
+
+data/
