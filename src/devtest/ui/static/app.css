@@ -188,10 +188,7 @@ textarea.yaml { width: 100%; min-height: 160px; resize: vertical; tab-size: 2; w
 .side form input { flex: 1; }
 
 /* rules */
-.palette { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 6px 0 10px; display: flex; flex-direction: column; gap: 4px; }
-.palette-row { display: flex; gap: 4px; flex-wrap: wrap; }
 .chip { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); white-space: nowrap; }
-.palette .chip { cursor: grab; }
 .chip.match { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
 .chip.action { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
 .chip.combo { border-color: color-mix(in srgb, var(--user) 55%, var(--line)); }
@@ -200,8 +197,8 @@ textarea.yaml { width: 100%; min-height: 160px; resize: vertical; tab-size: 2; w
 .card-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .card-head input.id { font-weight: 600; width: 200px; }
 .card-head input.scope { width: 150px; }
-.card-body { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2fr); }
-.match-col { padding: 10px 12px; border-right: 1px solid var(--line); }
+.card-body { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(180px, .8fr) minmax(0, 2fr); }
+.match-col, .when-col { padding: 10px 12px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
 .seq-col { padding: 10px 12px; min-width: 0; }
 .condition { position: relative; border: 1px dashed var(--line); border-radius: 6px; padding: 6px; }
 .condition > .x { position: absolute; top: 2px; right: 2px; }
@@ -216,8 +213,7 @@ textarea.yaml { width: 100%; min-height: 160px; resize: vertical; tab-size: 2; w
 .kv-add input, .kv-add select { width: 64px; padding: 2px 6px; font-size: 12px; }
 .steps { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; align-items: stretch; }
 .step { flex: none; width: 220px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--bg); }
-.step.drop { outline: 2px dashed var(--accent); }
-.step.add { width: 48px; display: grid; place-items: center; color: var(--muted); font-size: 20px; cursor: pointer; border-style: dashed; }
+.step.add { width: 72px; display: grid; place-items: center; color: var(--muted); cursor: pointer; border-style: dashed; }
 .step-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .grip { cursor: grab; color: var(--muted); user-select: none; letter-spacing: -2px; }
 .step select.action { width: 100%; margin-bottom: 4px; }
@@ -294,5 +290,26 @@ pre.log { background: var(--code-bg); border-radius: 6px; padding: 8px 10px; hei
   body { grid-template-columns: 1fr; }
   nav { position: static; height: auto; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); }
   .split, .split.wide, .card-body, .columns { grid-template-columns: 1fr; }
-  .match-col { border-right: 0; border-bottom: 1px solid var(--line); }
+  .match-col, .when-col { border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+/* rules page: fixed fields (spec §8.4) */
+.card-head .summary { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
+.card.closed .card-head { border-bottom: 0; }
+.card-head input.id { width: 140px; }
+.field { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.field .k { color: var(--muted); font-size: 12px; min-width: 3em; }
+.field .unit { color: var(--muted); font-size: 12px; }
+.field.wide { align-items: flex-start; }
+.field.wide textarea { flex: 1 1 100%; resize: vertical; }
+.field input.small, .field select { width: auto; max-width: 100%; }
+.field.methods .check { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; }
+.condition { display: flex; flex-direction: column; gap: 6px; }
+.action-row { display: flex; flex-direction: column; gap: 4px; }
+select.adder { font-size: 12px; color: var(--accent); width: auto; }
+.card .more { padding: 6px 12px 10px; border-top: 1px solid var(--line); display: block; }
+.card .more summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.card .more[open] { display: flex; flex-direction: column; gap: 6px; }
+details.sets { margin-top: 20px; }
+details.sets summary { cursor: pointer; color: var(--muted); }
+details.sets .bar { margin-top: 8px; }

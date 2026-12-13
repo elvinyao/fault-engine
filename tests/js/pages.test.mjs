@@ -297,25 +297,25 @@ test("workspace keeps a selected profile in browser storage and scopes the journ
   }
 });
 
-test("rules: form view shows match and sequence, edits and saves data", async () => {
+test("rules: each rule says who, when and what in fixed fields, edits and saves data", async () => {
   await open("#/rules");
-  main().querySelector(".side li").click();
-  await settle();
+  assert.equal(main().querySelector("aside.side"), null, "no rule-list column");
   const cards = all(".card");
   assert.equal(cards.length, 2);
   assert.ok(cards[1].classList.contains("disabled"));
-  const steps = cards[0].querySelectorAll(".step");
-  assert.deepEqual(steps.map((s) => s.querySelector("strong")?.textContent ?? "+"), ["respond", "delay_before + action/500-internal", "action/slow-3s", "+"]);
+  assert.match(cards[0].querySelector(".summary").textContent, /^POST \/fail：每 2 次一次，前 1 次返回 503，然后 2 次先等 1 秒再预设 500-internal，然后 1 次预设 slow-3s，之后一直这样$/);
+  assert.deepEqual(cards[0].querySelectorAll("h3").map((x) => x.textContent), ["哪些请求", "什么时候", "做什么"]);
+  assert.deepEqual(cards[0].querySelectorAll("select.action").map((s) => s.value), ["respond", "delay_before", "use:action/500-internal", "use:action/slow-3s"]);
   assert.equal(cards[1].querySelectorAll(".condition").length, 2);
   assert.ok(byText(".or", "或"));
 
   // Edit a field, toggle a rule, add a step, then save the data.
-  const status = cards[0].querySelector('[data-path="rules.0.sequence.0.status"] input');
-  change(status, "429");
+  change(cards[0].querySelector('[data-path="rules.0.sequence.0.status"] input'), "429");
+  assert.match(cards[0].querySelector(".summary").textContent, /前 1 次返回 429/, "the summary follows the edit");
   cards[1].querySelector(".switch input").checked = true;
   cards[1].querySelector(".switch input").dispatchEvent(new Event("change"));
   await settle();
-  all(".card")[0].querySelector(".step.add").click();
+  byText("button", "+ 步骤").click();
   await settle();
   byText("button", "保存").click();
   await settle();
@@ -328,10 +328,8 @@ test("rules: form view shows match and sequence, edits and saves data", async ()
   assert.match(notice(), /已保存/);
 });
 
-test("rules: a problem marks its field and steps reorder by drag", async () => {
+test("rules: a problem marks its field and steps move with buttons", async () => {
   await open("#/rules");
-  main().querySelector(".side li").click();
-  await settle();
   assert.ok(byText("button", "保存").disabled, "nothing to save yet");
   change(all(".card")[0].querySelector('[data-path="rules.0.sequence.0.status"] input'), "999");
   putRuleset.push([422, { error: "invalid", problems: [PROBLEM] }]);
@@ -341,75 +339,69 @@ test("rules: a problem marks its field and steps reorder by drag", async () => {
   const bad = main().querySelector(".bad");
   assert.ok(bad, "the field with the problem is marked");
   assert.equal(bad.closest("[data-path]").getAttribute("data-path"), "rules.0.sequence.0.status");
-
-  // Drag step 0 to the end.
-  const data = new Map();
-  const transfer = { setData: (k, v) => data.set(k, v), getData: (k) => data.get(k) || "", get types() { return [...data.keys()]; }, setDragImage() {} };
-  const drag = (el, type) => {
-    const e = new Event(type, { bubbles: true });
-    e.dataTransfer = transfer;
-    el.dispatchEvent(e);
-  };
-  const card = all(".card")[0];
-  drag(card.querySelector(".grip"), "dragstart");
-  drag(card.querySelector(".step.add"), "drop");
-  await settle();
-  const titles = all(".card")[0].querySelectorAll(".step strong").map((s) => s.textContent);
-  assert.deepEqual(titles, ["delay_before + action/500-internal", "action/slow-3s", "respond"]);
-
-  // Drop an action snippet from the palette before the first step.
-  data.clear();
-  drag(main().querySelector(".palette .chip.action"), "dragstart");
-  drag(all(".card")[0].querySelector(".step"), "drop");
-  await settle();
-  assert.equal(all(".card")[0].querySelector(".step strong").textContent, "action/slow-3s");
-});
-
-test("rules: clicking a snippet inserts it, and movement buttons reorder it", async () => {
-  await open("#/rules");
-  main().querySelector(".palette .chip.action").click();
-  byText("button", "添加片段").click();
-  const steps = () => all(".card")[0].querySelectorAll(".step strong").map((el) => el.textContent);
-  assert.equal(steps().at(-1), "action/slow-3s");
-  all(".card")[0].querySelectorAll('[data-move="up"]')[1].click();
-  assert.match(steps()[0], /delay_before/);
+  const faults = () => all(".card")[0].querySelectorAll(".steps > .step").filter((s) => !s.classList.contains("add")).map((s) => s.querySelector("select.action").value);
   all(".card")[0].querySelectorAll('[data-move="down"]')[0].click();
-  assert.equal(steps()[0], "respond");
+  assert.deepEqual(faults(), ["delay_before", "respond", "use:action/slow-3s"]);
+  all(".card")[0].querySelectorAll('[data-move="up"]')[2].click();
+  assert.deepEqual(faults(), ["delay_before", "use:action/slow-3s", "respond"]);
+  assert.equal(main().querySelector(".palette"), null, "no drag palette");
 });
 
-const addMatchSnippet = {
-  click() {
-    main().querySelector(".palette .chip.match").click();
-    byText("button", "添加片段").click();
-  },
-  drop() {
-    const data = new Map();
-    const transfer = { setData: (k, v) => data.set(k, v), getData: (k) => data.get(k) || "", get types() { return [...data.keys()]; } };
-    for (const [el, type] of [[main().querySelector(".palette .chip.match"), "dragstart"], [all(".card")[0].querySelector(".match"), "drop"]]) {
-      const e = new Event(type, { bubbles: true });
-      e.dataTransfer = transfer;
-      el.dispatchEvent(e);
-    }
-  },
-};
-
-for (const [way, add] of Object.entries(addMatchSnippet)) {
-  test(`rules: a match snippet added by ${way} fills an empty condition`, async () => {
-    await open("#/rules");
-    byText("button", "+ 或").click();
-    add();
-    // An empty condition matches every request: kept as an alternative, it would widen the rule.
-    assert.equal(all(".card")[0].querySelectorAll(".condition").length, 2);
+test("rules: switching a fault keeps the parameters both have; presets come from the same list", async () => {
+  rulesetData = { version: 2, rules: [{ id: "x", sequence: [{ action: "timeout", seconds: 5, repeat: 2 }] }] };
+  try {
+    await openRules();
+    const fault = () => all(".card")[0].querySelector("select.action");
+    change(fault(), "delay_before");
+    assert.equal(all(".card")[0].querySelector('[data-path="rules.0.sequence.0.seconds"] input').value, "5");
+    change(fault(), "malform");
+    assert.equal(all(".card")[0].querySelector('[data-path="rules.0.sequence.0.content_type"]'), null, "only for the wrong content type");
+    change(all(".card")[0].querySelector('[data-path="rules.0.sequence.0.kind"] select'), "wrong_content_type");
+    change(all(".card")[0].querySelector(".action-row select.adder"), "content_type");
+    change(all(".card")[0].querySelector('[data-path="rules.0.sequence.0.content_type"] input'), "text/html");
     byText("button", "保存").click();
     await settle();
-    const match = env.calls.findLast((c) => c.method === "PUT").body.data.rules[0].match;
-    assert.deepEqual(match, [{ path: "/fail", methods: ["POST"] }, { use: "match/writes" }]);
-  });
-}
+    assert.deepEqual(env.calls.findLast((c) => c.method === "PUT").body.data.rules[0].sequence,
+      [{ action: "malform", kind: "wrong_content_type", content_type: "text/html", repeat: 2 }]);
+    change(fault(), "use:action/slow-3s");
+    byText("button", "保存").click();
+    await settle();
+    assert.deepEqual(env.calls.findLast((c) => c.method === "PUT").body.data.rules[0].sequence, [{ use: "action/slow-3s", repeat: 2 }]);
+  } finally {
+    rulesetData = RULESET;
+  }
+});
+
+test("rules: conditions, when, stacking and more options are all fixed controls", async () => {
+  await open("#/rules");
+  const card = () => all(".card")[0];
+  change(card().querySelector('.field.path select'), "prefix");
+  change(card().querySelector(".condition select.adder"), "use");
+  change(card().querySelector(".condition select.adder"), "headers");
+  change(card().querySelector('[data-path="rules.0.match.headers"] textarea'), "x-tenant: t1");
+  assert.equal(card().querySelector('[data-path="rules.0.trigger.every_nth"] input').value, "2");
+  change(card().querySelector('[data-path="rules.0.trigger.start_at"] input'), "3");
+  change(card().querySelector('[data-path="rules.0.trigger.probability"] input'), "25");
+  change(card().querySelector('[data-path="rules.0.trigger.window"] select'), "fail_for");
+  byText("button", "+ 叠加").click();
+  change(card().querySelector('.more [data-path="rules.0.scope"] select'), "header");
+  const phase = card().querySelector('.more [data-path="rules.0.phase"] input');
+  phase.checked = true;
+  phase.dispatchEvent(new Event("change"));
+  assert.match(card().querySelector(".summary").textContent, /^POST \/fail 及子路径（预设 writes，另有条件）：最初 30 秒内，第 3 次起，每 2 次一次，约 25% 的请求，前 1 次先等 1 秒再返回 503/);
+  byText("button", "保存").click();
+  await settle();
+  const rule = env.calls.findLast((c) => c.method === "PUT").body.data.rules[0];
+  assert.deepEqual(rule.match, { path: "/fail*", methods: ["POST"], use: "match/writes", headers: { "x-tenant": "t1" } });
+  assert.deepEqual(rule.trigger, { every_nth: 2, start_at: 3, probability: 0.25, window: { fail_for: 30 } });
+  assert.deepEqual(rule.sequence[0], { actions: [{ action: "respond", status: 503 }, { action: "delay_before", seconds: 1 }] });
+  assert.equal(rule.scope, "header:X-Test-Id");
+  assert.equal(rule.phase, "response");
+});
 
 test("rules: YAML view goes through the server's check", async () => {
   await open("#/rules");
-  main().querySelector(".side li").click();
+  main().querySelector(".sets li").click();
   await settle();
   byText("button", "YAML").click();
   await settle();
@@ -533,7 +525,7 @@ function asking(yes) {
 
 async function openRules() {
   await open("#/rules");
-  main().querySelector(".side li").click();
+  main().querySelector(".sets li").click();
   await settle();
 }
 
@@ -795,7 +787,7 @@ test("requests: create a retry scene and verify all matching statuses in this ro
     const rules = env.calls.findLast((c) => c.method === "PUT").body.data.rules;
     assert.deepEqual(rules.map((rule) => rule.id), ["retry-1", "r", "m"], "the newest scene rule comes first");
     assert.deepEqual(rules[0], {
-      id: "retry-1", match: { methods: ["POST"], path_regex: "/v1/x\\.2" },
+      id: "retry-1", match: { methods: ["POST"], path: "/v1/x.2" },
       sequence: [{ action: "respond", status: 429, repeat: 1 }], after_sequence: "passthrough",
     });
     assert.match(main().querySelector(".next-request").textContent, /下一次请求：返回 429/);
@@ -864,7 +856,7 @@ test("requests: a scene sentence says other faults, extra steps, every nth and a
     await settle();
     saved = env.calls.findLast((c) => c.method === "PUT").body.data.rules[0];
     assert.deepEqual(saved, {
-      id: "retry-1", match: { methods: ["POST"], path_regex: "/fail.*" },
+      id: "retry-1", match: { methods: ["POST"], path: "/fail*" },
       trigger: { every_nth: 3 }, sequence: [{ action: "timeout", seconds: 30 }], after_sequence: "repeat_last",
     });
     assert.match(main().querySelector(".run-summary h1").textContent, /POST \/fail 及子路径：每 3 次有一次挂起 30 秒后超时/);
@@ -948,7 +940,7 @@ test("requests: a scene follows sentence-sized edits made in the advanced editor
     form.dispatchEvent(new Event("submit"));
     await settle();
     const saved = env.calls.findLast((c) => c.method === "PUT").body.data.rules;
-    assert.deepEqual(saved, [{ ...RETRY, sequence: [{ action: "respond", status: 502, repeat: 3 }] }]);
+    assert.deepEqual(saved, [{ ...RETRY, match: { methods: ["POST"], path: "/fail" }, sequence: [{ action: "respond", status: 502, repeat: 3 }] }]);
   } finally {
     rulesetData = RULESET;
   }
@@ -1064,7 +1056,7 @@ test("rules and snippets: switching away from an edit asks first", async () => {
   await openRules();
   change(statusField(), "418");
   let asked = asking(false);
-  main().querySelector(".side li").click();
+  main().querySelector(".sets li").click();
   await settle();
   assert.match(asked[0], /未保存/);
   assert.equal(statusField().value, "418");

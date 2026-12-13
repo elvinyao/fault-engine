@@ -168,7 +168,7 @@ test("sceneRule and sceneOf round-trip every mode and fault", () => {
     }
   }
   assert.deepEqual(sceneRule({ ...base, prefix: true, mode: "window", n: 30, steps: [{ fault: "timeout", value: 10, times: 1 }] }), {
-    match: { methods: ["POST"], path_regex: "/v1/orders.*" },
+    match: { methods: ["POST"], path: "/v1/orders*" },
     trigger: { window: { fail_for: 30 } }, sequence: [{ action: "timeout", seconds: 10 }], after_sequence: "repeat_last",
   });
 });

@@ -138,10 +138,39 @@ export function stepOf(step) {
   return { ...FAULTS[step.fault].step(step.value) };
 }
 
+// How a match condition picks paths: {kind: "any" | "exact" | "prefix" | "glob" | "regex",
+// path} from ``path`` (a glob) or ``path_regex``; a regex that only escapes a literal path, or
+// adds .* to one, reads as exact or prefix. Null when the condition holds anything else.
+export function pathOf(condition) {
+  if (!isMapping(condition)) return null;
+  const { path, path_regex, ...rest } = condition;
+  if (Object.keys(rest).length) return null;
+  if (path === undefined && path_regex === undefined) return { kind: "any", path: "" };
+  if (typeof path === "string" && path_regex === undefined) {
+    const star = path.indexOf("*");
+    if (star === -1) return { kind: "exact", path };
+    if (star === path.length - 1) return { kind: "prefix", path: path.slice(0, -1) };
+    return { kind: "glob", path };
+  }
+  if (typeof path_regex !== "string" || path !== undefined) return null;
+  let body = path_regex;
+  let prefix = false;
+  if (body.endsWith(".*") && !body.endsWith("\\.*")) {
+    prefix = true;
+    body = body.slice(0, -2);
+  }
+  const literal = body.replace(/\\(.)/g, "$1");
+  if (escapePath(literal) === body && literal.startsWith("/")) return { kind: prefix ? "prefix" : "exact", path: literal };
+  return { kind: "regex", path: path_regex };
+}
+
 // The rule the sentence saves (without its id).
 export function sceneRule(scene) {
-  const path_regex = escapePath(scene.path) + (scene.prefix ? ".*" : "");
-  const rule = { match: { methods: [scene.method], path_regex } };
+  // A path glob reads plainly on the rules page; a path holding a literal * needs a regex.
+  const where = scene.path.includes("*")
+    ? { path_regex: escapePath(scene.path) + (scene.prefix ? ".*" : "") }
+    : { path: scene.path + (scene.prefix ? "*" : "") };
+  const rule = { match: { methods: [scene.method], ...where } };
   if (scene.mode === "first") {
     rule.sequence = scene.steps.map((step) => ({ ...stepOf(step), repeat: step.times }));
     rule.after_sequence = "passthrough";
@@ -167,17 +196,12 @@ export function sceneOf(rule) {
   const { id, match, sequence, trigger, after_sequence = "passthrough", enabled = true, ...rest } = rule;
   if (typeof id !== "string" || Object.keys(rest).length || enabled !== true) return null;
   if (!isMapping(match)) return null;
-  const { methods, path_regex, ...conditions } = match;
-  if (Object.keys(conditions).length || !Array.isArray(methods) || methods.length !== 1 || typeof methods[0] !== "string") return null;
-  if (typeof path_regex !== "string") return null;
-  let prefix = false;
-  let body = path_regex;
-  if (body.endsWith(".*") && !body.endsWith("\\.*")) {
-    prefix = true;
-    body = body.slice(0, -2);
-  }
-  const path = body.replace(/\\(.)/g, "$1");
-  if (escapePath(path) !== body || !path.startsWith("/")) return null;
+  const { methods, ...conditions } = match;
+  if (!Array.isArray(methods) || methods.length !== 1 || typeof methods[0] !== "string") return null;
+  const where = pathOf(conditions);
+  if (!where || (where.kind !== "exact" && where.kind !== "prefix")) return null;
+  const { path } = where;
+  const prefix = where.kind === "prefix";
   if (!Array.isArray(sequence) || sequence.length < 1) return null;
   const steps = [];
   for (const item of sequence) {

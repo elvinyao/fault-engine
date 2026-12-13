@@ -7,7 +7,6 @@ import {
   entryMatches,
   escapePath,
   formatValue,
-  move,
   overlap,
   parseValue,
   pathKey,
@@ -26,9 +25,10 @@ import {
   MAX_STEPS,
   shortTime,
   statusList,
-  stepTitle,
   tokens,
+  pathOf,
 } from "./lib.js";
+import { ACTION_SPECS, AFTER_CHOICES, BODY_KINDS, CONDITION_FIELDS, METHODS, PATH_KINDS, TRIGGER_FIELDS, ruleText, switchAction } from "./ruleform.js";
 
 // ---------------------------------------------------------------- basics
 
@@ -181,6 +181,32 @@ function select(options, value, onchange, props = {}) {
     { ...props, value, onchange: (e) => onchange(e.target.value) },
     options.map((o) => (Array.isArray(o) ? h("option", { value: o[0] }, o[1]) : h("option", { value: o }, o))),
   );
+}
+
+const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+// A text box's value for a field kind (spec §8.4), or INVALID while the text cannot be read.
+const INVALID = Symbol("invalid");
+function parseField(type, raw) {
+  if (type === "multiline") return raw;
+  if (type === "lines") return raw.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (type === "json") {
+    if (raw.trim() === "") return null;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return INVALID;
+    }
+  }
+  // map: one "name: value" per line
+  const out = {};
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    const at = line.indexOf(":");
+    if (at <= 0) return INVALID;
+    out[line.slice(0, at).trim()] = parseValue(line.slice(at + 1).trim());
+  }
+  return out;
 }
 
 // A page's resources: closed when the page is left.
@@ -617,10 +643,6 @@ function conflict(reload) {
 
 // ---------------------------------------------------------------- 规则 (rules)
 
-const MATCH_KEYS = ["use", "path", "path_regex", "methods", "host", "listener", "query", "headers", "body", "response"];
-const TRIGGER_KEYS = ["start_at", "every_nth", "probability", "seed", "window"];
-const ACTIONS = ["respond", "timeout", "disconnect", "delay_before", "delay_after", "slow_body", "truncate", "malform", "patch_json", "set_header", "remove_header", "redirect", "passthrough"];
-const AFTER = ["passthrough", "repeat_last", "cycle"];
 
 async function rulesPage(main, life) {
   let sets = [];
@@ -628,9 +650,10 @@ async function rulesPage(main, life) {
   // {name, version, data, text, mode, dirty, formTouched, saving, problems, shadowed}
   let current = null;
   let allSets = false;
-  const aside = h("aside", { class: "side" });
+  // The current proxy's rules fill the page; rule lists (rulesets) stay at the foot (spec §8.3).
+  const footer = h("details", { class: "sets" });
   const editor = h("section", { class: "editor" });
-  main.append(h("div", { class: "split" }, aside, editor));
+  main.append(editor, footer);
   life.dirty = () => Boolean(current && current.dirty);
   let newInput = null;
 
@@ -643,8 +666,10 @@ async function rulesPage(main, life) {
     renderList();
   }
 
+  const ownSets = () => sets.filter((s) => !life.profile || life.profile.rulesets.includes(s.name));
+
   function renderList() {
-    newInput = h("input", { placeholder: "新规则集", class: "small" });
+    newInput = h("input", { placeholder: "新规则列表名", class: "small", "aria-label": "新规则列表名" });
     const create = async (e) => {
       e.preventDefault();
       const name = newInput.value.trim();
@@ -657,23 +682,14 @@ async function rulesPage(main, life) {
       await loadList();
       openSet(name);
     };
-    replace(aside,
-      h("h1", {}, "规则"),
-      h(
-        "ul",
-        { class: "nav-list" },
-        sets.filter((s) => allSets || !life.profile || life.profile.rulesets.includes(s.name)).map((s) =>
-          h(
-            "li",
-            { class: current && current.name === s.name ? "active" : "", onclick: () => openSet(s.name) },
-            h("span", {}, s.name),
-            spacer(),
-            s.problems.length ? h("span", { class: "dot bad", title: "有错误" }) : h("span", { class: "muted" }, s.rules ?? ""),
-          ),
-        ),
-      ),
-      life.profile ? h("button", { class: "link", onclick: () => (allSets = !allSets, renderList()) }, allSets ? "仅当前配置" : "查看全部规则集") : null,
-      h("form", { class: "bar", onsubmit: create }, newInput, h("button", { type: "submit", class: "icon", title: "新建" }, "+")),
+    replace(footer,
+      h("summary", {}, "全部规则列表"),
+      h("ul", { class: "nav-list" }, sets.map((s) =>
+        h("li", { class: current && current.name === s.name ? "active" : "", onclick: () => openSet(s.name) },
+          h("span", {}, s.name), spacer(),
+          s.problems.length ? h("span", { class: "dot bad", title: "有错误" }) : h("span", { class: "muted" }, `${s.rules ?? 0} 条`),
+        ))),
+      h("form", { class: "bar", onsubmit: create }, newInput, h("button", { type: "submit" }, "新建规则列表")),
     );
   }
 
@@ -712,12 +728,20 @@ async function rulesPage(main, life) {
 
   let saveButton = null;
 
+  // Only a proxy with several rule lists, or a list of another proxy, names the list shown.
+  function setPicker() {
+    const own = ownSets().map((s) => s.name);
+    if (own.length <= 1 && own.includes(current.name)) return null;
+    const names = [...new Set([current.name, ...own])];
+    return select(names, current.name, (name) => openSet(name), { "aria-label": "规则列表" });
+  }
+
   function renderEditor() {
     if (!current) {
       editor.replaceChildren(h("div", { class: "panel empty-state" },
-        h("h2", {}, life.profile ? "选择此配置的规则集" : "选择规则集"),
-        h("p", {}, life.profile && !life.profile.rulesets.length ? "此配置未关联规则集。请在连接页面的高级设置中关联。" : "从左侧选择规则集，或从请求记录创建重试规则。"),
-        h("a", { href: "#/requests" }, "打开请求工作台"),
+        h("h2", {}, "规则"),
+        h("p", {}, life.profile && !life.profile.rulesets.length ? "这个代理还没有规则列表。请在代理页的「编辑 YAML」里添加 rulesets。" : "在页底的「全部规则列表」里选一个，或在请求页从请求创建规则。"),
+        h("a", { href: "#/requests" }, "打开请求页"),
       ));
       return;
     }
@@ -730,7 +754,7 @@ async function rulesPage(main, life) {
     );
     const body = current.mode === "form" ? formView() : yamlView();
     replace(editor,
-      h("header", { class: "bar" }, h("h2", {}, current.name), toggle, spacer(), h("button", { class: "danger", onclick: removeSet }, "删除"), saveButton),
+      h("header", { class: "bar" }, h("h2", {}, "规则"), setPicker(), toggle, spacer(), h("button", { class: "danger", onclick: removeSet }, "删除规则列表"), saveButton),
       problemsList(current.problems, current.mode === "yaml" ? jumpToLine : null, `rules/${current.name}.yaml`),
       body,
     );
@@ -869,7 +893,9 @@ async function rulesPage(main, life) {
     yamlArea.scrollTop = Math.max(0, (line - 5) * 20);
   }
 
-  // ------------------------------------------------ form view
+  // ------------------------------------------------ form view (spec §8.4)
+
+  const collapsed = new WeakSet();
 
   function formView() {
     const data = current.data;
@@ -879,71 +905,9 @@ async function rulesPage(main, life) {
     return h(
       "div",
       { class: "form" },
-      palette(),
       data.rules.map((rule, i) => ruleCard(rule, i)),
       h("button", { class: "add-rule", onclick: addRule }, "+ 规则"),
     );
-  }
-
-  function palette() {
-    const chip = (kind, name) =>
-      h(
-        "button",
-        {
-          class: `chip ${kind}`,
-          draggable: "true",
-          type: "button",
-          title: `${kind}/${name}：点击添加，或拖入规则`,
-          onclick: () => pickSnippet(kind, name),
-          ondragstart: (e) => {
-            e.dataTransfer.setData(`text/x-snippet-${kind}`, `${kind}/${name}`);
-            e.dataTransfer.effectAllowed = "copy";
-          },
-        },
-        name,
-      );
-    return h(
-      "div",
-      { class: "palette" },
-      h("p", { class: "muted" }, "点击片段后选择规则，或直接拖入匹配和序列。"),
-      ["match", "action", "combo"].map((kind) => h("div", { class: "palette-row" }, (snippets[kind] || []).map((s) => chip(kind, s.name)))),
-      snippetPicker,
-    );
-  }
-
-  // Dropped or clicked, a match snippet goes into an empty condition, else becomes one more
-  // alternative: it never narrows a condition, nor sits beside an empty one (which matches
-  // every request).
-  function addMatchSnippet(rule, name) {
-    const many = Array.isArray(rule.match);
-    const list = many ? rule.match.slice() : rule.match === undefined ? [] : [rule.match];
-    const last = list[list.length - 1];
-    if (last && typeof last === "object" && !Array.isArray(last) && Object.keys(last).length === 0) {
-      list[list.length - 1] = { use: name };
-    } else {
-      list.push({ use: name });
-    }
-    rule.match = list.length === 1 && !many ? list[0] : list;
-  }
-
-  const snippetPicker = h("div", { class: "snippet-picker" });
-  function pickSnippet(kind, name) {
-    const rules = current.data.rules.filter((rule) => rule && typeof rule === "object");
-    if (!rules.length) return notice("请先添加一条规则。");
-    const target = select(rules.map((r, i) => [String(i), r.id || `规则 ${i + 1}`]), "0", () => {}, { "aria-label": "添加到规则" });
-    const button = h("button", { type: "button", onclick: () => {
-      const rule = rules[Number(target.value)];
-      const use = `${kind}/${name}`;
-      if (kind === "match") addMatchSnippet(rule, use);
-      if (kind === "action") rule.sequence = [...(Array.isArray(rule.sequence) ? rule.sequence : []), { use }];
-      if (kind === "combo") rule.use = use;
-      snippetPicker.replaceChildren();
-      changed();
-      renderEditor();
-    } }, "添加片段");
-    snippetPicker.replaceChildren(h("div", { class: "bar" }, `${kind}/${name} →`, target, button,
-      h("button", { type: "button", onclick: () => snippetPicker.replaceChildren() }, "取消")));
-    target.focus();
   }
 
   function addRule() {
@@ -953,6 +917,90 @@ async function rulesPage(main, life) {
     current.data.rules.push({ id: `rule-${n}`, match: { path: "/" }, sequence: [{ action: "respond", status: 503 }] });
     changed();
     renderEditor();
+  }
+
+  const presets = (kind) => (snippets[kind] || []).map((s) => `${kind}/${s.name}`);
+  const presetName = (use) => String(use).replace(/^(match|action|combo)\//, "");
+
+  // One labelled control for obj[key]. ``spec``: a field of ruleform.js (label, type, unit,
+  // choices, optional). Typing writes the value at once; clearing an optional field removes it.
+  function field(obj, key, spec, path, onChange = changed) {
+    const where = pathKey([...path, key]);
+    const value = obj[key];
+    const set = (next) => {
+      if (next === undefined) delete obj[key];
+      else obj[key] = next;
+      onChange();
+    };
+    const empty = (text) => (text.trim() === "" ? (spec.optional ? undefined : "") : null);
+    let control;
+    switch (spec.type) {
+      case "number":
+        control = h("input", { type: "number", class: "small", value: value === undefined ? "" : String(value), min: spec.min, max: spec.max, step: spec.integer ? 1 : "any",
+          oninput: (e) => { const v = empty(e.target.value); set(v === null ? (Number.isFinite(Number(e.target.value)) ? Number(e.target.value) : e.target.value) : v); } });
+        break;
+      case "percent":
+        control = h("input", { type: "number", class: "small", value: typeof value === "number" ? String(Math.round(value * 1000) / 10) : value === undefined ? "" : String(value), min: 0, max: 100, step: "any",
+          oninput: (e) => { const v = empty(e.target.value); set(v === null ? Number(e.target.value) / 100 : v); } });
+        break;
+      case "duration":
+        control = h("input", { class: "small", value: value === undefined ? "" : String(value), inputmode: "decimal",
+          oninput: (e) => { const t = e.target.value.trim(); const v = empty(t); set(v !== null ? v : /^\d+(\.\d+)?$/.test(t) ? Number(t) : t); } });
+        break;
+      case "choice":
+        control = select([...(spec.optional && value === undefined ? [["", "默认"]] : []), ...spec.choices.map(([v, label]) => [String(v), label])],
+          value === undefined ? "" : String(value),
+          (v) => { const found = spec.choices.find(([c]) => String(c) === v); set(found ? found[0] : undefined); if (spec.redraw) renderEditor(); });
+        break;
+      case "bool":
+        control = h("input", { type: "checkbox", checked: value === true, onchange: (e) => set(e.target.checked) });
+        break;
+      case "multiline":
+      case "lines":
+      case "map":
+      case "json": {
+        const text = spec.type === "multiline" ? value ?? ""
+          : spec.type === "lines" ? (Array.isArray(value) ? value.join("\n") : formatValue(value))
+          : spec.type === "map" ? (isPlainObject(value) ? Object.entries(value).map(([k, v]) => `${k}: ${formatValue(v)}`).join("\n") : formatValue(value))
+          : value === undefined ? "" : JSON.stringify(value, null, 2);
+        control = h("textarea", { class: "mono", rows: Math.min(8, Math.max(2, String(text).split("\n").length + 1)), value: text,
+          placeholder: spec.type === "map" ? "名称: 值" : spec.type === "lines" ? "每行一个" : "",
+          oninput: (e) => {
+            const raw = e.target.value;
+            const parsed = parseField(spec.type, raw);
+            e.target.classList.toggle("bad", parsed === INVALID);
+            if (parsed !== INVALID) set(raw.trim() === "" && spec.optional ? undefined : parsed);
+          } });
+        break;
+      }
+      case "ports":
+        control = h("input", { class: "small", value: Array.isArray(value) ? value.join(", ") : formatValue(value),
+          oninput: (e) => { const t = e.target.value.trim(); set(t ? t.split(/[,\s]+/).filter(Boolean).map((p) => (/^\d+$/.test(p) ? Number(p) : p)) : undefined); } });
+        break;
+      case "statuses":
+        control = h("input", { class: "small", value: Array.isArray(value) ? value.join(", ") : formatValue(value), placeholder: "5xx 或 500, 502",
+          oninput: (e) => {
+            const items = e.target.value.split(/[,\s]+/).filter(Boolean).map((p) => (/^\d+$/.test(p) ? Number(p) : p));
+            set(items.length === 0 ? undefined : items.length === 1 ? items[0] : items);
+          } });
+        break;
+      case "preset":
+        control = select([...new Set([...(value ? [value] : []), ...presets(spec.kind)])].map((u) => [u, presetName(u)]), value ?? "", (v) => set(v));
+        break;
+      default: // a key the form does not know: edited as written
+        control = h("input", { value: formatValue(value), oninput: (e) => set(parseValue(e.target.value)) });
+    }
+    const remove = spec.optional || spec.removable
+      ? h("button", { type: "button", class: "icon x", title: `去掉${spec.label}`, onclick: () => (delete obj[key], onChange(), renderEditor()) }, "×")
+      : null;
+    return h("label", { class: `field ${spec.type === "map" || spec.type === "json" || spec.type === "multiline" || spec.type === "lines" ? "wide" : ""}`, "data-path": where },
+      h("span", { class: "k" }, spec.label), control, spec.unit ? h("span", { class: "unit" }, spec.unit) : null, remove);
+  }
+
+  // "+ 参数" / "+ 条件": a dropdown of what is not there yet.
+  function adder(label, options, add) {
+    if (!options.length) return null;
+    return select([["", label], ...options], "", (v) => v && add(v), { class: "small adder", "aria-label": label });
   }
 
   function ruleCard(rule, i) {
@@ -966,80 +1014,194 @@ async function rulesPage(main, life) {
       changed();
     };
     const enabled = rule.enabled !== false;
+    const closed = collapsed.has(rule);
+    const summary = h("span", { class: "summary" }, ruleText(rule));
+    // The summary follows each edit without redrawing the card (which would drop the caret).
+    const edited = () => {
+      changed();
+      summary.textContent = ruleText(rule);
+    };
+    const shadowed = current.shadowed.has(rule.id);
     const head = h(
       "div",
-      {
-        class: "card-head",
-        ondragover: (e) => dropKind(e, "combo") && e.preventDefault(),
-        ondrop: (e) => {
-          const name = snippetDrop(e, "combo");
-          if (name) {
-            rule.use = name;
-            changed();
-            renderEditor();
-          }
-        },
-      },
-      h("input", { class: "id", value: rule.id ?? "", placeholder: "id", "data-path": pathKey([...base, "id"]), oninput: (e) => set("id", e.target.value) }),
-      select(["request", "response"], rule.phase || "request", (v) => (set("phase", v === "request" ? undefined : v), renderEditor()), { "data-path": pathKey([...base, "phase"]) }),
-      h("input", { class: "scope", value: rule.scope ?? "", placeholder: "global", title: "scope", "data-path": pathKey([...base, "scope"]), oninput: (e) => set("scope", e.target.value.trim()) }),
-      typeof rule.use === "string"
-        ? h("span", { class: "chip combo", "data-path": pathKey([...base, "use"]) }, rule.use, h("button", { class: "x", onclick: () => (delete rule.use, changed(), renderEditor()) }, "×"))
-        : null,
-      current.shadowed.has(rule.id) ? h("span", { class: "warn-text shadowed", title: "被前面的终结规则遮住" }, "◐") : null,
-      spacer(),
+      { class: "card-head" },
       h("label", { class: "switch", title: enabled ? "已启用" : "已停用" }, h("input", { type: "checkbox", checked: enabled, onchange: (e) => (set("enabled", e.target.checked ? undefined : false), renderEditor()) }), h("span", {})),
-      h("button", { class: "icon", title: "删除规则", onclick: () => (current.data.rules.splice(i, 1), changed(), renderEditor()) }, "×"),
+      h("input", { class: "id", value: rule.id ?? "", "aria-label": "规则名", "data-path": pathKey([...base, "id"]), oninput: (e) => set("id", e.target.value) }),
+      summary,
+      shadowed ? h("span", { class: "warn-text shadowed" }, "不会生效：最近的请求被前面的规则拦下") : null,
+      spacer(),
+      h("button", { type: "button", class: "icon", title: closed ? "展开" : "收起", "aria-expanded": String(!closed), onclick: () => (closed ? collapsed.delete(rule) : collapsed.add(rule), renderEditor()) }, closed ? "▸" : "▾"),
+      h("button", { type: "button", class: "icon", title: "删除规则", onclick: () => (current.data.rules.splice(i, 1), changed(), renderEditor()) }, "×"),
     );
     return h(
       "div",
-      { class: `card ${enabled ? "" : "disabled"}`, "data-path": pathKey(base) },
+      { class: `card ${enabled ? "" : "disabled"} ${closed ? "closed" : ""}`, "data-path": pathKey(base) },
       head,
-      h("div", { class: "card-body" }, h("div", { class: "match-col" }, h("h3", {}, "匹配"), matchView(rule, base)), h("div", { class: "seq-col" }, h("h3", {}, "序列"), sequenceView(rule, base))),
+      closed ? null : h("div", { class: "card-body" },
+        h("div", { class: "match-col" }, h("h3", {}, "哪些请求"), matchView(rule, base, edited)),
+        h("div", { class: "when-col" }, h("h3", {}, "什么时候"), whenView(rule, base, edited)),
+        h("div", { class: "seq-col" }, h("h3", {}, "做什么"), sequenceView(rule, base, edited)),
+      ),
+      closed ? null : moreView(rule, base, edited),
     );
   }
 
-  function matchView(rule, base) {
+  // ---- 哪些请求
+
+  function matchView(rule, base, edited) {
     const many = Array.isArray(rule.match);
-    const conditions = many ? rule.match : rule.match === undefined ? [] : [rule.match];
+    const conditions = many ? rule.match : rule.match === undefined ? [{}] : [rule.match];
     const write = (list) => {
-      if (list.length === 0) delete rule.match;
+      if (list.length === 1 && Object.keys(list[0] || {}).length === 0 && !many) delete rule.match;
       else rule.match = list.length === 1 && !many ? list[0] : list;
-      changed();
+      edited();
     };
-    const box = h("div", {
-      class: "match",
-      ondragover: (e) => dropKind(e, "match") && e.preventDefault(),
-      ondrop: (e) => {
-        const name = snippetDrop(e, "match");
-        if (!name) return;
-        addMatchSnippet(rule, name);
-        changed();
-        renderEditor();
-      },
-    });
+    const box = h("div", { class: "match" });
     conditions.forEach((condition, k) => {
       const path = many ? [...base, "match", k] : [...base, "match"];
       if (k > 0) box.append(h("div", { class: "or" }, "或"));
-      box.append(
-        h(
-          "div",
-          { class: "condition", "data-path": pathKey(path) },
-          condition && typeof condition === "object"
-            ? kvEditor(condition, path, MATCH_KEYS, changed)
-            : h("span", { class: "mono" }, formatValue(condition)),
-          conditions.length > 1 || Object.keys(condition || {}).length === 0
-            ? h("button", { class: "icon x", title: "删除", onclick: () => (write(conditions.filter((_, j) => j !== k)), renderEditor()) }, "×")
-            : null,
-        ),
-      );
+      if (!condition || typeof condition !== "object" || Array.isArray(condition)) {
+        box.append(h("div", { class: "condition", "data-path": pathKey(path) }, h("span", { class: "mono" }, formatValue(condition))));
+        return;
+      }
+      // An empty condition kept in a list must still be written, so the list keeps its place.
+      const keep = () => {
+        if (!many && rule.match === undefined && Object.keys(condition).length) rule.match = condition;
+        edited();
+      };
+      box.append(h("div", { class: "condition", "data-path": pathKey(path) },
+        methodsField(condition, path, keep),
+        pathField(condition, path, keep),
+        conditionFields(rule, condition, path, keep),
+        conditions.length > 1
+          ? h("button", { type: "button", class: "link", onclick: () => (write(conditions.filter((_, j) => j !== k)), renderEditor()) }, "删除这一组")
+          : null,
+      ));
     });
-    if (conditions.length === 0) box.append(h("div", { class: "muted any" }, "*"));
-    box.append(h("button", { class: "link", onclick: () => (write([...conditions, {}]), renderEditor()) }, conditions.length ? "+ 或" : "+ 条件"));
+    box.append(h("button", { type: "button", class: "link", onclick: () => (write([...conditions, {}]), renderEditor()) }, "+ 或"));
     return box;
   }
 
-  function sequenceView(rule, base) {
+  function methodsField(condition, path, keep) {
+    const chosen = Array.isArray(condition.methods) ? condition.methods.map((m) => String(m).toUpperCase()) : [];
+    const all = [...new Set([...METHODS, ...chosen])];
+    return h("div", { class: "field methods", "data-path": pathKey([...path, "methods"]) },
+      h("span", { class: "k" }, "方法"),
+      all.map((m) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: chosen.includes(m), onchange: (e) => {
+        const next = all.filter((x) => (x === m ? e.target.checked : chosen.includes(x)));
+        if (next.length) condition.methods = next;
+        else delete condition.methods;
+        keep();
+      } }), m)),
+      chosen.length ? null : h("span", { class: "muted" }, "（不选为全部）"));
+  }
+
+  function pathField(condition, path, keep) {
+    const now = pathOf({ path: condition.path, path_regex: condition.path_regex }) ?? { kind: "regex", path: String(condition.path_regex ?? condition.path ?? "") };
+    const input = h("input", { value: now.path, placeholder: "/v1/orders", hidden: now.kind === "any", "aria-label": "路径",
+      "data-path": pathKey([...path, now.kind === "regex" ? "path_regex" : "path"]) });
+    const kind = select(PATH_KINDS, now.kind, () => (write(), renderEditor()), { "aria-label": "路径怎么比" });
+    function write() {
+      delete condition.path;
+      delete condition.path_regex;
+      const text = input.value.trim();
+      if (kind.value === "exact") condition.path = text || "/";
+      else if (kind.value === "prefix") condition.path = `${text || "/"}*`;
+      else if (kind.value === "glob") condition.path = text || "/*";
+      else if (kind.value === "regex") condition.path_regex = text || "/.*";
+      keep();
+    }
+    input.addEventListener("input", write);
+    return h("div", { class: "field path", "data-path": pathKey([...path, now.kind === "regex" ? "path_regex" : "path"]) }, h("span", { class: "k" }, "路径"), kind, input);
+  }
+
+  function conditionFields(rule, condition, path, keep) {
+    const afterResponse = rule.phase === "response";
+    const has = (spec) => (spec.key.startsWith("response.") ? isPlainObject(condition.response) && spec.key.slice(9) in condition.response : spec.key in condition);
+    const shown = CONDITION_FIELDS.filter(has);
+    const offered = CONDITION_FIELDS.filter((spec) => !has(spec) && (!spec.response || afterResponse) && (spec.key !== "use" || presets("match").length));
+    const rows = shown.map((spec) => {
+      const nested = spec.key.startsWith("response.");
+      const obj = nested ? condition.response : condition;
+      const key = nested ? spec.key.slice(9) : spec.key;
+      const where = nested ? [...path, "response"] : path;
+      const after = () => {
+        if (nested && Object.keys(condition.response).length === 0) delete condition.response;
+        keep();
+      };
+      if (spec.type === "body") return bodyField(obj, key, spec, where, after);
+      return field(obj, key, { ...spec, removable: true, kind: "match" }, where, after);
+    });
+    // Keys the form has no control for stay visible and editable as written.
+    const known = new Set(["methods", "path", "path_regex", ...CONDITION_FIELDS.map((s) => s.key.split(".")[0])]);
+    for (const key of Object.keys(condition).filter((k) => !known.has(k))) rows.push(field(condition, key, { label: key, type: "raw", removable: true }, path, keep));
+    return [
+      ...rows,
+      adder("+ 条件", offered.map((s) => [s.key, s.label]), (key) => {
+        const spec = CONDITION_FIELDS.find((s) => s.key === key);
+        const start = { text: "", ports: [], map: {}, body: { contains: "" }, statuses: "5xx", preset: presets("match")[0] }[spec.type];
+        if (key.startsWith("response.")) {
+          condition.response = isPlainObject(condition.response) ? condition.response : {};
+          condition.response[key.slice(9)] = start;
+        } else {
+          condition[key] = start;
+        }
+        keep();
+        renderEditor();
+      }),
+    ];
+  }
+
+  function bodyField(obj, key, spec, path, onChange) {
+    const value = isPlainObject(obj[key]) ? obj[key] : {};
+    const now = BODY_KINDS.find(([k]) => k in value)?.[0] ?? "contains";
+    const kind = select(BODY_KINDS, now, (next) => {
+      const old = obj[key] && obj[key][now];
+      obj[key] = { [next]: next === "json" ? {} : typeof old === "string" ? old : "" };
+      onChange();
+      renderEditor();
+    }, { "aria-label": `${spec.label}怎么比` });
+    const inner = now === "json"
+      ? field(value, "json", { label: "", type: "map" }, [...path, key], onChange)
+      : h("input", { value: value[now] ?? "", "aria-label": spec.label, oninput: (e) => ((obj[key] = { [now]: e.target.value }), onChange()) });
+    return h("div", { class: "field wide", "data-path": pathKey([...path, key]) }, h("span", { class: "k" }, spec.label), kind, inner,
+      h("button", { type: "button", class: "icon x", title: `去掉${spec.label}`, onclick: () => (delete obj[key], onChange(), renderEditor()) }, "×"));
+  }
+
+  // ---- 什么时候
+
+  function whenView(rule, base, edited) {
+    const trigger = isPlainObject(rule.trigger) ? rule.trigger : {};
+    const path = [...base, "trigger"];
+    const keep = () => {
+      if (Object.keys(trigger).length) rule.trigger = trigger;
+      else delete rule.trigger;
+      edited();
+    };
+    const rows = TRIGGER_FIELDS.map((spec) => field(trigger, spec.key, { ...spec, optional: true }, path, keep));
+    const window = isPlainObject(trigger.window) ? trigger.window : null;
+    const windowKind = !window ? "" : "cycle" in window ? "cycle" : "fail_for";
+    const pick = select([["", "不限时间"], ["fail_for", "只在最初一段时间"], ["cycle", "开一段、关一段，循环"]], windowKind, (v) => {
+      if (!v) delete trigger.window;
+      else trigger.window = v === "cycle" ? { cycle: { on: 10, off: 20 } } : { fail_for: 30 };
+      keep();
+      renderEditor();
+    }, { "aria-label": "时间段" });
+    const windowRow = h("div", { class: "field wide", "data-path": pathKey([...path, "window"]) }, h("span", { class: "k" }, "时间段"), pick,
+      windowKind === "fail_for" ? field(window, "fail_for", { label: "最初", ...{ type: "duration", unit: "秒" } }, [...path, "window"], keep) : null,
+      windowKind === "cycle" && isPlainObject(window.cycle) ? [
+        field(window.cycle, "on", { label: "开", type: "duration", unit: "秒" }, [...path, "window", "cycle"], keep),
+        field(window.cycle, "off", { label: "关", type: "duration", unit: "秒" }, [...path, "window", "cycle"], keep),
+      ] : null);
+    const known = new Set([...TRIGGER_FIELDS.map((s) => s.key), "window"]);
+    const others = Object.keys(trigger).filter((k) => !known.has(k)).map((key) => field(trigger, key, { label: key, type: "raw", removable: true }, path, keep));
+    return h("div", { class: "trigger", "data-path": pathKey(path) }, rows, windowRow, others,
+      Object.keys(trigger).length ? null : h("p", { class: "muted" }, "空着表示每次匹配都按步骤注入。"));
+  }
+
+  // ---- 做什么
+
+  function sequenceView(rule, base, edited) {
     if (rule.sequence !== undefined && !Array.isArray(rule.sequence)) {
       return h("span", { class: "mono", "data-path": pathKey([...base, "sequence"]) }, formatValue(rule.sequence));
     }
@@ -1047,207 +1209,140 @@ async function rulesPage(main, life) {
     const keep = () => {
       if (steps.length) rule.sequence = steps;
       else delete rule.sequence;
+      edited();
     };
-    const row = h("div", { class: "steps" });
     const moveStep = (from, to) => {
       [steps[from], steps[to]] = [steps[to], steps[from]];
       keep();
-      changed();
       renderEditor();
       editor.querySelector(`[data-path="${pathKey([...base, "sequence", to])}"] button[data-move]`)?.focus();
     };
-    const dropAt = (e, at) => {
-      e.preventDefault();
-      const from = e.dataTransfer.getData("text/x-step");
-      if (from) {
-        const [rule2, index] = from.split(":").map(Number);
-        if (rule2 !== base[1]) return;
-        const moved = move(steps, index, at);
-        steps.splice(0, steps.length, ...moved);
-      } else {
-        const name = snippetDrop(e, "action");
-        if (!name) return;
-        steps.splice(at, 0, { use: name });
-      }
-      keep();
-      changed();
-      renderEditor();
-    };
-    const accepts = (e) => e.dataTransfer.types.includes("text/x-step") || dropKind(e, "action");
+    const row = h("div", { class: "steps" });
     steps.forEach((step, j) => {
       const path = [...base, "sequence", j];
-      row.append(
-        h(
-          "div",
-          {
-            class: "step",
-            "data-path": pathKey(path),
-            ondragover: (e) => accepts(e) && (e.preventDefault(), e.currentTarget.classList.add("drop")),
-            ondragleave: (e) => e.currentTarget.classList.remove("drop"),
-            ondrop: (e) => dropAt(e, j),
-          },
-          h("div", { class: "step-head" }, h(
-              "span",
-              {
-                class: "grip",
-                draggable: "true",
-                title: "拖动排序",
-                ondragstart: (e) => {
-                  e.dataTransfer.setData("text/x-step", `${base[1]}:${j}`);
-                  e.dataTransfer.setDragImage(e.target.closest(".step"), 10, 10);
-                  e.dataTransfer.effectAllowed = "move";
-                },
-              },
-              "⋮⋮",
-            ), h("strong", {}, stepTitle(step)), spacer(),
-            h("button", { class: "icon", type: "button", "data-move": "up", title: "上移步骤", disabled: j === 0, onclick: () => moveStep(j, j - 1) }, "↑"),
-            h("button", { class: "icon", type: "button", "data-move": "down", title: "下移步骤", disabled: j === steps.length - 1, onclick: () => moveStep(j, j + 1) }, "↓"),
-            h("button", { class: "icon x", title: "删除", onclick: () => (steps.splice(j, 1), keep(), changed(), renderEditor()) }, "×")),
-          stepBody(step, path),
-        ),
-      );
+      row.append(h("div", { class: "step", "data-path": pathKey(path) },
+        h("div", { class: "step-head" },
+          h("strong", {}, `第 ${j + 1} 步`), spacer(),
+          h("button", { class: "icon", type: "button", "data-move": "up", title: "上移步骤", disabled: j === 0, onclick: () => moveStep(j, j - 1) }, "↑"),
+          h("button", { class: "icon", type: "button", "data-move": "down", title: "下移步骤", disabled: j === steps.length - 1, onclick: () => moveStep(j, j + 1) }, "↓"),
+          h("button", { class: "icon x", type: "button", title: "删除步骤", onclick: () => (steps.splice(j, 1), keep(), renderEditor()) }, "×")),
+        stepBody(steps, j, path, keep)));
     });
-    row.append(
-      h(
-        "div",
-        {
-          class: "step add",
-          ondragover: (e) => accepts(e) && (e.preventDefault(), e.currentTarget.classList.add("drop")),
-          ondragleave: (e) => e.currentTarget.classList.remove("drop"),
-          ondrop: (e) => dropAt(e, steps.length),
-          onclick: () => (steps.push({ action: "respond", status: 503 }), keep(), changed(), renderEditor()),
-          title: "添加步骤",
-        },
-        "+",
-      ),
-    );
-    const trigger = rule.trigger && typeof rule.trigger === "object" ? rule.trigger : {};
-    return h(
-      "div",
-      {},
-      row,
-      h(
-        "div",
-        { class: "after" },
-        h("span", { class: "muted" }, "之后"),
-        select(AFTER, rule.after_sequence || "passthrough", (v) => {
+    row.append(h("button", { type: "button", class: "step add", title: "添加步骤", onclick: () => (steps.push({ action: "respond", status: 503 }), keep(), renderEditor()) }, "+ 步骤"));
+    return h("div", {}, row,
+      h("div", { class: "after field", "data-path": pathKey([...base, "after_sequence"]) },
+        h("span", { class: "k" }, "步骤走完后"),
+        select(AFTER_CHOICES, rule.after_sequence || "passthrough", (v) => {
           if (v === "passthrough") delete rule.after_sequence;
           else rule.after_sequence = v;
-          changed();
-        }, { "data-path": pathKey([...base, "after_sequence"]) }),
-        h("span", { class: "muted" }, "触发"),
-        h(
-          "div",
-          { class: "trigger", "data-path": pathKey([...base, "trigger"]) },
-          kvEditor(trigger, [...base, "trigger"], TRIGGER_KEYS, () => {
-            if (Object.keys(trigger).length) rule.trigger = trigger;
-            else delete rule.trigger;
-            changed();
-          }),
-        ),
-      ),
-    );
+          edited();
+        })));
   }
 
-  function stepBody(step, path) {
+  // A step is one fault, a preset, or a fault with modifiers stacked on it ("+ 叠加").
+  function stepBody(steps, j, path, keep) {
+    const step = steps[j];
     if (!step || typeof step !== "object") return h("span", { class: "mono" }, formatValue(step));
+    const repeat = field(step, "repeat", { label: "重复", type: "number", integer: true, min: 1, unit: "次", optional: true }, path, keep);
     if (Array.isArray(step.actions)) {
-      return h(
-        "div",
-        {},
-        kvEditor(step, path, ["repeat"], changed, (key) => key !== "actions"),
-        step.actions.map((a, k) =>
-          h(
-            "div",
-            { class: "sub-action", "data-path": pathKey([...path, "actions", k]) },
-            h("button", { class: "icon x", title: "删除", onclick: () => (step.actions.splice(k, 1), changed(), renderEditor()) }, "×"),
-            actionEditor(a, [...path, "actions", k]),
-          ),
-        ),
-        h("button", { class: "link", onclick: () => (step.actions.push({ action: "delay_before", seconds: 1 }), changed(), renderEditor()) }, "+ 动作"),
-      );
+      return h("div", {},
+        step.actions.map((a, k) => h("div", { class: "sub-action", "data-path": pathKey([...path, "actions", k]) },
+          actionEditor(step.actions, k, [...path, "actions", k], keep),
+          h("button", { class: "icon x", type: "button", title: "去掉这一项", onclick: () => {
+            step.actions.splice(k, 1);
+            // One action left: it is a plain step again.
+            if (step.actions.length === 1) steps[j] = { ...step.actions[0], ...(step.repeat !== undefined ? { repeat: step.repeat } : {}) };
+            keep();
+            renderEditor();
+          } }, "×"))),
+        stack(() => step.actions.push({ action: "delay_before", seconds: 1 })),
+        repeat);
     }
-    return actionEditor(step, path);
+    return h("div", {},
+      actionEditor(steps, j, path, keep, true),
+      stack(() => {
+        const { repeat: times, ...action } = step;
+        steps[j] = { actions: [action, { action: "delay_before", seconds: 1 }], ...(times !== undefined ? { repeat: times } : {}) };
+      }),
+      repeat);
+    function stack(add) {
+      return h("button", { type: "button", class: "link", onclick: () => (add(), keep(), renderEditor()) }, "+ 叠加");
+    }
   }
 
-  function actionEditor(action, path) {
+  // The fault dropdown (faults, then presets) and the chosen fault's parameters.
+  function actionEditor(list, k, path, keep, keepRepeat = false) {
+    const action = list[k];
     if (!action || typeof action !== "object") return h("span", { class: "mono" }, formatValue(action));
-    if (typeof action.use === "string") {
-      return kvEditor(action, path, ["repeat"], changed, (key) => key !== "use");
-    }
-    return h(
-      "div",
-      {},
-      select(ACTIONS.includes(action.action) ? ACTIONS : [action.action, ...ACTIONS], action.action, (v) => {
-        // Each action has its own fields: keep only those every step may have.
-        for (const key of Object.keys(action)) if (key !== "repeat") delete action[key];
-        action.action = v;
-        changed();
+    const chosen = typeof action.use === "string" ? `use:${action.use}` : String(action.action ?? "");
+    const known = Object.keys(ACTION_SPECS);
+    const actionPresets = presets("action");
+    const kind = h("select", { class: "action", "aria-label": "故障", "data-path": pathKey([...path, typeof action.use === "string" ? "use" : "action"]), value: chosen,
+      onchange: (e) => {
+        const v = e.target.value;
+        const repeat = keepRepeat && action.repeat !== undefined ? { repeat: action.repeat } : {};
+        list[k] = v.startsWith("use:") ? { use: v.slice(4), ...repeat } : { ...switchAction(action, v), ...repeat };
+        keep();
         renderEditor();
-      }, { class: "action", "data-path": pathKey([...path, "action"]) }),
-      kvEditor(action, path, ["repeat"], changed, (key) => key !== "action"),
-    );
-  }
-
-  // Editable rows of an object's keys. ``shown`` filters keys edited elsewhere.
-  function kvEditor(obj, path, keys, onChange, shown = () => true) {
-    const box = h("div", { class: "kv" });
-    for (const key of Object.keys(obj).filter(shown)) {
-      const value = obj[key];
-      const text = formatValue(value);
-      // An input drops line breaks, so a multi-line string gets a textarea.
-      const tall = (value !== null && typeof value === "object") || text.includes("\n");
-      const input = h(tall ? "textarea" : "input", {
-        class: tall ? "mono" : "",
-        rows: tall ? Math.min(8, Math.max(text.split("\n").length, Math.ceil(text.length / 30)) + 1) : undefined,
-        value: text,
-        "data-path": pathKey([...path, key]),
-        oninput: (e) => {
-          obj[key] = parseValue(e.target.value);
-          onChange();
-        },
-      });
-      box.append(
-        h(
-          "div",
-          { class: "kv-row", "data-path": pathKey([...path, key]) },
-          h("span", { class: "k" }, key),
-          input,
-          h("button", { class: "icon x", title: "删除", onclick: () => (delete obj[key], onChange(), renderEditor()) }, "×"),
-        ),
-      );
+      } },
+      h("optgroup", { label: "故障" }, [...(known.includes(chosen) || chosen.startsWith("use:") ? [] : [chosen]), ...known].map((key) => h("option", { value: key }, ACTION_SPECS[key]?.label ?? key))),
+      actionPresets.length || chosen.startsWith("use:")
+        ? h("optgroup", { label: "预设" }, [...new Set([...(chosen.startsWith("use:") ? [chosen.slice(4)] : []), ...actionPresets])].map((u) => h("option", { value: `use:${u}` }, presetName(u))))
+        : null);
+    if (typeof action.use === "string") return h("div", { class: "action-row" }, kind);
+    const spec = ACTION_SPECS[action.action];
+    if (!spec) {
+      return h("div", { class: "action-row" }, kind,
+        Object.keys(action).filter((key) => key !== "action" && key !== "repeat").map((key) => field(action, key, { label: key, type: "raw", removable: true }, path, keep)));
     }
-    const missing = keys.filter((k) => !(k in obj));
-    const other = h("input", { class: "small", placeholder: "+", title: "添加字段" });
-    const add = (key) => {
-      if (!key || key in obj) return;
-      obj[key] = "";
-      onChange();
+    const visible = spec.fields.filter((f) => (!f.when || f.when(action)) && (!f.optional || f.key in action));
+    const missing = spec.fields.filter((f) => f.optional && !(f.key in action) && (!f.when || f.when(action)));
+    const known2 = new Set(["action", "repeat", ...spec.fields.map((f) => f.key)]);
+    return h("div", { class: "action-row" }, kind,
+      visible.map((f) => field(action, f.key, { ...f, redraw: f.key === "kind" }, path, keep)),
+      Object.keys(action).filter((key) => !known2.has(key)).map((key) => field(action, key, { label: key, type: "raw", removable: true }, path, keep)),
+      adder("+ 参数", missing.map((f) => [f.key, f.label + (f.unit ? `（${f.unit}）` : "")]), (key) => {
+        const f = spec.fields.find((x) => x.key === key);
+        action[key] = f.def !== undefined ? structuredClone(f.def) : { number: 0, duration: 1, text: "", multiline: "", map: {}, json: {}, lines: [], bool: true }[f.type] ?? "";
+        if (f.type === "choice" && action[key] === "") action[key] = f.choices[0][0];
+        keep();
+        renderEditor();
+      }));
+  }
+
+  // ---- 更多选项
+
+  function moreView(rule, base, edited) {
+    const scope = typeof rule.scope === "string" ? rule.scope : "global";
+    const scopeKind = scope.startsWith("header:") ? "header" : scope === "client_ip" ? "client_ip" : scope === "global" ? "global" : "other";
+    const header = h("input", { class: "small", value: scopeKind === "header" ? scope.slice(7) : "", placeholder: "X-Test-Id", hidden: scopeKind !== "header", "aria-label": "请求头名称",
+      oninput: (e) => ((rule.scope = `header:${e.target.value.trim()}`), edited()) });
+    const scopePick = select([["global", "全部请求一起计数"], ["header", "按请求头分开计数"], ["client_ip", "按客户端 IP 分开计数"], ...(scopeKind === "other" ? [["other", scope]] : [])], scopeKind, (v) => {
+      if (v === "global") delete rule.scope;
+      else if (v === "client_ip") rule.scope = "client_ip";
+      else if (v === "header") rule.scope = "header:X-Test-Id";
+      edited();
       renderEditor();
-      const field = editor.querySelector(`[data-path="${CSS.escape(pathKey([...path, key]))}"] input, [data-path="${CSS.escape(pathKey([...path, key]))}"] textarea`);
-      field && field.focus();
-    };
-    box.append(
-      h(
-        "div",
-        { class: "kv-add" },
-        missing.length ? select([["", "+"], ...missing], "", (v) => add(v), { class: "small" }) : null,
-        h("form", { onsubmit: (e) => (e.preventDefault(), add(other.value.trim())) }, other),
-      ),
-    );
-    return box;
-  }
-
-  // A snippet's kind is in the drag's type, which is readable while dragging, so each area
-  // takes only its own kind.
-  function dropKind(e, kind) {
-    return e.dataTransfer.types.includes(`text/x-snippet-${kind}`);
-  }
-
-  function snippetDrop(e, kind) {
-    e.preventDefault();
-    const name = e.dataTransfer.getData(`text/x-snippet-${kind}`);
-    return name && name.startsWith(`${kind}/`) ? name : null;
+    }, { "aria-label": "按谁计数" });
+    const combos = presets("combo");
+    return h("details", { class: "more", open: rule.phase === "response" || scopeKind !== "global" || typeof rule.use === "string" ? true : undefined },
+      h("summary", {}, "更多选项"),
+      h("div", { class: "field", "data-path": pathKey([...base, "scope"]) }, h("span", { class: "k" }, "按谁计数"), scopePick, header),
+      h("label", { class: "field", "data-path": pathKey([...base, "phase"]) },
+        h("input", { type: "checkbox", checked: rule.phase === "response", onchange: (e) => {
+          if (e.target.checked) rule.phase = "response";
+          else delete rule.phase;
+          edited();
+          renderEditor();
+        } }), "在响应后注入"),
+      combos.length || typeof rule.use === "string"
+        ? h("div", { class: "field", "data-path": pathKey([...base, "use"]) }, h("span", { class: "k" }, "组合预设"),
+          select([["", "不用"], ...[...new Set([...(typeof rule.use === "string" ? [rule.use] : []), ...combos])].map((u) => [u, presetName(u)])], rule.use ?? "", (v) => {
+            if (v) rule.use = v;
+            else delete rule.use;
+            edited();
+          }))
+        : null);
   }
 
   function markProblems(root) {
