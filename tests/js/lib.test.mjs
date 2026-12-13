@@ -19,6 +19,8 @@ import {
   nextOf,
   upgradeRun,
   resultLabel,
+  injectedOf,
+  hitText,
   MODES,
   shortTime,
   statusList,
@@ -191,4 +193,17 @@ test("expectedOf, nextOf and sceneText say a scene in words", () => {
   assert.equal(resultLabel("timeout"), "超时");
   assert.equal(resultLabel(503), "503");
   assert.deepEqual(upgradeRun({ times: 2, status: 503, path: "/a" }), { path: "/a", prefix: false, mode: "first", n: 2, steps: [{ fault: "status", value: 503, times: 2 }] });
+});
+
+test("injectedOf names what a request got, in the glossary's words", () => {
+  const hit = { rule: "r", scope: "global", count: 2, outcome: "triggered", step: 0, actions: ["respond"] };
+  assert.deepEqual(injectedOf({ rule: "r", actions: ["respond"], status: 503, hits: [hit] }), { text: "返回 503 · 第 2 次", kind: "status", title: "规则：r" });
+  assert.equal(injectedOf({ rule: "r", actions: ["timeout"], status: null, outcome: "timeout", hits: [hit] }).text, "超时 · 第 2 次");
+  assert.equal(injectedOf({ rule: "r", actions: ["slow_body", "truncate"], status: 200, hits: [] }).text, "很慢地发送正文 + 只发部分正文");
+  assert.equal(injectedOf({ rule: "r", actions: ["slow_body"], status: 200 }).kind, "slow");
+  assert.deepEqual(injectedOf({ rule: null, actions: [], status: 200, hits: [{ ...hit, outcome: "not_nth", step: null }] }), { text: "放行", kind: "pass", title: "" });
+  assert.equal(injectedOf({}).text, "放行");
+  assert.equal(hitText(hit), "r  第 2 次  已注入  第 1 步");
+  assert.equal(hitText({ ...hit, outcome: "not_nth", step: null, scope: "header:t1" }), "r  第 2 次  不是要注入的那一次  按 header:t1 计数");
+  assert.equal(hitText({ ...hit, step: null }), "r  第 2 次  步骤已走完，放行");
 });

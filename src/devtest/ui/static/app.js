@@ -19,6 +19,8 @@ import {
   nextOf,
   upgradeRun,
   resultLabel,
+  injectedOf,
+  hitText,
   FAULTS,
   MODES,
   MAX_STEPS,
@@ -1578,7 +1580,7 @@ async function requestsPage(main, life) {
       h(
         "div",
         { class: "table-box" },
-        h("table", { class: "requests" }, h("thead", {}, h("tr", {}, ["时间", "方法", "请求路径", "规则", "状态", "耗时", "操作"].map((t) => h("th", {}, t)))), body),
+        h("table", { class: "requests" }, h("thead", {}, h("tr", {}, ["时间", "方法", "请求路径", "注入", "状态", "耗时", "操作"].map((t) => h("th", {}, t)))), body),
         empty,
       ),
       counters,
@@ -1943,10 +1945,18 @@ async function requestsPage(main, life) {
     renderRun();
   }
 
+  // The status column holds only an HTTP status; a request with none says so, and why on hover.
   function statusCell(entry) {
     const result = resultOf(entry);
-    const kind = Number.isInteger(result) ? (result >= 500 ? "bad" : result >= 400 ? "warn" : "ok") : "bad";
-    return h("td", { class: `status ${kind}` }, result ?? "");
+    if (Number.isInteger(result)) {
+      return h("td", { class: `status ${result >= 500 ? "bad" : result >= 400 ? "warn" : "ok"}` }, String(result));
+    }
+    return h("td", { class: "status bad", title: resultLabel(entry.outcome) }, "无响应");
+  }
+
+  function injectedCell(entry) {
+    const injected = injectedOf(entry);
+    return h("td", { class: `injected k-${injected.kind}`, title: injected.title }, injected.text);
   }
 
   function rowOf(entry, i) {
@@ -1965,7 +1975,7 @@ async function requestsPage(main, life) {
       h("td", { class: "mono" }, shortTime(entry.ts)),
       h("td", { class: "mono" }, entry.method || ""),
       h("td", { class: "url mono", title: entry.url || "" }, url ? url.pathname + url.search : entry.url || ""),
-      h("td", {}, entry.rule || ""),
+      injectedCell(entry),
       statusCell(entry),
       h("td", { class: "num" }, entry.duration_ms !== undefined ? `${entry.duration_ms} ms` : ""),
       h("td", { class: "journal-actions" },
@@ -2001,7 +2011,7 @@ async function requestsPage(main, life) {
             section("请求", headers(entry.req_headers), entry.req_body),
             section(entry.upstream_called ? `响应（上游 ${entry.upstream_status ?? ""}）` : "响应", headers(entry.resp_headers), entry.resp_body || entry.error),
             Array.isArray(entry.hits) && entry.hits.length
-              ? section("规则", entry.hits.map((hit) => `${hit.rule}  ${hit.scope}  #${hit.count}  ${hit.outcome}${hit.step != null ? `  step ${hit.step}` : ""}`).join("\n"), null)
+              ? section("规则", entry.hits.map(hitText).join("\n"), null)
               : null,
           ),
         ),

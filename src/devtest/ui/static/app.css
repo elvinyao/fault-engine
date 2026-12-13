@@ -250,6 +250,12 @@ td.status { font-weight: 600; font-variant-numeric: tabular-nums; }
 td.status.ok { color: var(--ok); }
 td.status.warn { color: var(--warn); }
 td.status.bad { color: var(--bad); }
+td.injected { white-space: nowrap; }
+td.injected.k-pass { color: var(--muted); }
+td.injected.k-status { color: var(--bad); }
+td.injected.k-cut { color: var(--bad); font-weight: 600; }
+td.injected.k-slow { color: var(--warn); }
+td.injected.k-body { color: var(--user); }
 tr.details td { background: var(--panel); }
 .msgs { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
 .msg pre { margin-bottom: 6px; max-height: 300px; white-space: pre-wrap; word-break: break-all; }

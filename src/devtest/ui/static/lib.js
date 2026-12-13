@@ -437,3 +437,50 @@ export function overlap(tail, streamed) {
   }
   return 0;
 }
+
+// What a request's injected faults are called in the request table (spec decision 19):
+// the terminal first, then modifiers, in the glossary's words; "放行" when nothing fired.
+const ACTION_NAMES = {
+  redirect: "重定向",
+  timeout: "超时",
+  disconnect: "断开",
+  delay_before: "慢响应",
+  delay_after: "延迟收尾",
+  set_header: "改请求头或响应头",
+  remove_header: "删请求头或响应头",
+  patch_json: "改写 JSON 字段",
+  slow_body: "很慢地发送正文",
+  truncate: "只发部分正文",
+  malform: "坏数据",
+};
+const ACTION_KIND = { respond: "status", redirect: "status", timeout: "cut", disconnect: "cut", delay_before: "slow", delay_after: "slow", slow_body: "slow", truncate: "body", malform: "body", patch_json: "body" };
+
+export function injectedOf(entry) {
+  const actions = Array.isArray(entry?.actions) ? entry.actions.filter((a) => typeof a === "string") : [];
+  if (!actions.length) return { text: "放行", kind: "pass", title: "" };
+  const names = actions.map((action) => (action === "respond"
+    ? (Number.isInteger(entry.status) ? `返回 ${entry.status}` : "返回状态码")
+    : ACTION_NAMES[action] ?? action));
+  const hits = Array.isArray(entry.hits) ? entry.hits : [];
+  const lead = hits.find((hit) => hit && hit.rule === entry.rule && hit.outcome === "triggered");
+  const nth = Number.isInteger(lead?.count) ? ` · 第 ${lead.count} 次` : "";
+  return { text: `${[...new Set(names)].join(" + ")}${nth}`, kind: ACTION_KIND[actions[0]] ?? "body", title: entry.rule ? `规则：${entry.rule}` : "" };
+}
+
+// One matched rule of a request, for its details: which call it was and whether it fired.
+const HIT_OUTCOMES = {
+  triggered: "已注入",
+  before_start: "还没到开始的那一次",
+  not_nth: "不是要注入的那一次",
+  window_off: "不在注入的时间段内",
+  not_sampled: "随机没有选中",
+};
+
+export function hitText(hit) {
+  if (!hit || typeof hit !== "object") return "";
+  const fired = hit.outcome === "triggered" && hit.step == null ? "步骤已走完，放行" : HIT_OUTCOMES[hit.outcome] ?? hit.outcome;
+  const parts = [hit.rule, `第 ${hit.count} 次`, fired];
+  if (Number.isInteger(hit.step) && hit.outcome === "triggered") parts.push(`第 ${hit.step + 1} 步`);
+  if (hit.scope && hit.scope !== "global") parts.push(`按 ${hit.scope} 计数`);
+  return parts.join("  ");
+}

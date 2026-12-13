@@ -688,6 +688,27 @@ test("logs: lines that arrive while the tail loads are not shown twice", async (
   assert.equal(main().querySelector("pre.log").textContent, "line 1\nline 2\nline 3");
 });
 
+test("requests: the table says what was injected and names a missing response", async () => {
+  recentEntries = [
+    { ...ENTRY, id: "t", actions: ["timeout"], status: null, outcome: "timeout", resp_headers: undefined, resp_body: undefined },
+    { ...ENTRY, id: "p", rule: null, actions: [], hits: [], status: 200, upstream_called: true },
+    ENTRY,
+  ];
+  try {
+    await open("#/requests");
+    const rows = all("table.requests tbody tr").filter((r) => !r.classList.contains("details"));
+    assert.deepEqual(all("table.requests th").map((th) => th.textContent), ["时间", "方法", "请求路径", "注入", "状态", "耗时", "操作"]);
+    assert.deepEqual(rows.map((r) => r.querySelector("td.injected").textContent), ["返回 503 · 第 1 次", "放行", "超时 · 第 1 次"]);
+    assert.deepEqual(rows.map((r) => r.querySelector("td.status").textContent), ["503", "200", "无响应"]);
+    assert.equal(rows[2].querySelector("td.status").getAttribute("title"), "超时");
+    byText("button", "详情").click();
+    await settle();
+    assert.match(main().querySelector("tr.details").textContent, /r  第 1 次  已注入  第 1 步/);
+  } finally {
+    recentEntries = [ENTRY];
+  }
+});
+
 test("requests: when loads overlap, the latest filter wins and no live row is lost", async () => {
   await open("#/requests");
   const rows = () => all("tbody tr").filter((r) => !r.classList.contains("details") && r.closest("table.requests"));
