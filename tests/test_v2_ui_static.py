@@ -16,6 +16,7 @@ from devtest.ui.app import Settings, create_app, static_dir
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = static_dir()
 APP_JS = (STATIC / "app.js").read_text()
+SCRIPTS = {name: (STATIC / name).read_text() for name in ("app.js", "lib.js", "ruleform.js")}
 
 
 @pytest.fixture
@@ -45,6 +46,7 @@ async def test_index_loads_the_script_and_style(client):
     [
         ("/static/app.js", "javascript"),
         ("/static/lib.js", "javascript"),
+        ("/static/ruleform.js", "javascript"),
         ("/static/app.css", "text/css"),
     ],
 )
@@ -92,17 +94,18 @@ async def test_the_script_calls_only_routes_that_exist(tmp_path):
 
 def test_the_script_writes_no_markup_from_data():
     # Log lines, bodies and file contents are untrusted: they go in as text nodes only.
-    for risky in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
-        assert risky not in APP_JS
-    # The page's CSP blocks inline style attributes.
-    assert 'setAttribute("style"' not in APP_JS and "style:" not in APP_JS
+    for name, text in SCRIPTS.items():
+        for risky in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+            assert risky not in text, (name, risky)
+        # The page's CSP blocks inline style attributes.
+        assert 'setAttribute("style"' not in text and "style:" not in text, name
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_pages_pass_their_node_tests():
-    # lib.test.mjs: the pure helpers; pages.test.mjs: every page on a stand-in DOM.
+    # lib and ruleform: the pure helpers; pages.test.mjs: every page on a stand-in DOM.
     files = sorted(str(p) for p in (ROOT / "tests" / "js").glob("*.test.mjs"))
-    assert len(files) == 2
+    assert len(files) == 3
     result = subprocess.run(
         ["node", "--test", *files],
         capture_output=True,
@@ -113,7 +116,7 @@ def test_pages_pass_their_node_tests():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-@pytest.mark.parametrize("name", ["app.js", "lib.js"])
+@pytest.mark.parametrize("name", ["app.js", "lib.js", "ruleform.js"])
 def test_scripts_parse(name):
     result = subprocess.run(
         ["node", "--check", str(STATIC / name)], capture_output=True, text=True, timeout=60
