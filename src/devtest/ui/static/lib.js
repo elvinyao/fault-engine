@@ -512,3 +512,51 @@ export function hitText(hit) {
   if (hit.scope && hit.scope !== "global") parts.push(`按 ${hit.scope} 计数`);
   return parts.join("  ");
 }
+
+// ---------------------------------------------------------------- 新建代理 (spec decision 20)
+
+export const NEW_PROXY_KINDS = [
+  { kind: "reverse", label: "改 Base URL（反向代理）", hint: "把应用的 Base URL 换成代理的地址，代理再转给真实服务。" },
+  { kind: "forward", label: "设置 HTTP 代理（正向代理）", hint: "不改 Base URL，在应用或系统里把 HTTP 代理设成它。访问 HTTPS 时要装 CA 证书，创建后会说明。" },
+  { kind: "record", label: "只记录不注入", hint: "只看应用发了什么，不改任何响应。" },
+];
+
+const MAX_ORIGINS = { reverse: 2, record: 1 };
+
+function originOf(line) {
+  let url;
+  try { url = new URL(line); } catch { return null; }
+  if (!/^https?:\/\//i.test(line) || !["http:", "https:"].includes(url.protocol)) return null;
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
+  if (url.hostname === "api.example.com") return null; // the template's placeholder
+  return url;
+}
+
+function freeName(base, taken) {
+  const clean = base.replace(/[^a-zA-Z0-9_.-]+/g, "-").replace(/^[^a-zA-Z0-9]+/, "").slice(0, 60) || "proxy";
+  if (!taken.has(clean)) return clean;
+  for (let n = 2; ; n += 1) if (!taken.has(`${clean}-${n}`)) return `${clean}-${n}`;
+}
+
+// What to send to POST /api/profiles for a choice of the three kinds, or the problem to show.
+export function newProxyPlan(kind, originsText, typedName, takenNames = []) {
+  const lines = String(originsText ?? "").split("\n").map((s) => s.trim()).filter(Boolean);
+  const taken = new Set(takenNames);
+  if (kind === "forward") {
+    return { template: "forward-http", origins: [], name: typedName?.trim() || freeName("forward", taken) };
+  }
+  if (!(kind in MAX_ORIGINS)) return { error: `未知类型 ${kind}` };
+  if (!lines.length) return { error: "请填写真实服务的地址，例如 https://api.mycompany.com" };
+  const urls = lines.map(originOf);
+  const bad = lines.find((_, i) => !urls[i]);
+  if (bad) return { error: `地址「${bad}」不能用：请填 http:// 或 https:// 开头、不带路径的地址。` };
+  if (lines.length > MAX_ORIGINS[kind]) {
+    return { error: kind === "record" ? "只记录不注入只能填 1 个地址。" : "最多填 2 个地址；更多的可以在创建后用「编辑 YAML」加。" };
+  }
+  const base = urls[0].hostname + (kind === "record" ? "-record" : "");
+  return {
+    template: kind === "record" ? "log-only" : lines.length > 1 ? "reverse-multi" : "reverse-single",
+    origins: lines,
+    name: typedName?.trim() || freeName(base, taken),
+  };
+}

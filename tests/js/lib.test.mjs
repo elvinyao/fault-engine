@@ -18,6 +18,7 @@ import {
   expectedOf,
   nextOf,
   upgradeRun,
+  newProxyPlan,
   resultLabel,
   injectedOf,
   hitText,
@@ -206,4 +207,17 @@ test("injectedOf names what a request got, in the glossary's words", () => {
   assert.equal(hitText(hit), "r  第 2 次  已注入  第 1 步");
   assert.equal(hitText({ ...hit, outcome: "not_nth", step: null, scope: "header:t1" }), "r  第 2 次  不是要注入的那一次  按 header:t1 计数");
   assert.equal(hitText({ ...hit, step: null }), "r  第 2 次  步骤已走完，放行");
+});
+
+test("newProxyPlan: picks the template, checks the addresses and names the proxy", () => {
+  assert.deepEqual(newProxyPlan("reverse", "https://api.shop.test\n", "", ["api.shop.test"]),
+    { template: "reverse-single", origins: ["https://api.shop.test"], name: "api.shop.test-2" });
+  assert.deepEqual(newProxyPlan("reverse", "https://a.test\nhttp://b.test:8080", "mine"),
+    { template: "reverse-multi", origins: ["https://a.test", "http://b.test:8080"], name: "mine" });
+  assert.match(newProxyPlan("reverse", "https://a.test\nhttps://b.test\nhttps://c.test").error, /最多填 2 个/);
+  assert.match(newProxyPlan("reverse", "https://a.test/v1").error, /不带路径/);
+  assert.match(newProxyPlan("reverse", "").error, /请填写/);
+  assert.deepEqual(newProxyPlan("record", "https://a.test"), { template: "log-only", origins: ["https://a.test"], name: "a.test-record" });
+  assert.match(newProxyPlan("record", "https://a.test\nhttps://b.test").error, /只能填 1 个/);
+  assert.deepEqual(newProxyPlan("forward", "ignored", "", ["forward"]), { template: "forward-http", origins: [], name: "forward-2" });
 });

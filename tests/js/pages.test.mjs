@@ -233,12 +233,13 @@ test("profiles: live status events update the dot", async () => {
   assert.ok(main().querySelector(".dot.bad"));
 });
 
-test("profiles: create from a template", async () => {
+test("profiles: new proxy offers three ways to connect, with a default name", async () => {
   await open("#/profiles");
-  byText("button", "新建").click();
+  byText("button", "新建代理").click();
   await settle();
   const form = main().querySelector("form.create");
-  change(form.querySelector("input"), "b");
+  assert.deepEqual(all("form.create .kinds button").map((b) => b.textContent), ["改 Base URL（反向代理）", "设置 HTTP 代理（正向代理）", "只记录不注入"]);
+  const name = form.querySelector('input[aria-label="代理名称"]');
   for (const origin of ["", "https://api.example.com", "https://real.test/path"]) {
     const start = env.calls.length;
     change(form.querySelector("textarea"), origin);
@@ -247,10 +248,21 @@ test("profiles: create from a template", async () => {
     assert.equal(env.calls.length, start, "invalid origin must not be submitted");
   }
   change(form.querySelector("textarea"), "http://127.0.0.1:9000\n");
+  assert.equal(name.placeholder, "127.0.0.1");
   form.dispatchEvent(new Event("submit"));
   await settle();
-  const post = env.calls.findLast((c) => c.method === "POST" && c.url === "/api/profiles");
-  assert.deepEqual(post.body, { template: "reverse-single", name: "b", origins: ["http://127.0.0.1:9000"] });
+  let post = env.calls.findLast((c) => c.method === "POST" && c.url === "/api/profiles");
+  assert.deepEqual(post.body, { template: "reverse-single", name: "127.0.0.1", origins: ["http://127.0.0.1:9000"] });
+  assert.match(env.byId.notice.textContent, /已创建「b」并设为当前代理/);
+
+  byText("button", "新建代理").click();
+  await settle();
+  byText("form.create button", "设置 HTTP 代理（正向代理）").click();
+  assert.ok(main().querySelector("form.create textarea").closest("label").hidden, "a forward proxy needs no address");
+  main().querySelector("form.create").dispatchEvent(new Event("submit"));
+  await settle();
+  post = env.calls.findLast((c) => c.method === "POST" && c.url === "/api/profiles");
+  assert.deepEqual(post.body, { template: "forward-http", name: "forward", origins: [] });
 });
 
 test("workspace keeps a selected profile in browser storage and scopes the journal", async () => {

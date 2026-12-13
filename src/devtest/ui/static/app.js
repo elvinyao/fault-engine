@@ -28,6 +28,8 @@ import {
   statusList,
   tokens,
   pathOf,
+  NEW_PROXY_KINDS,
+  newProxyPlan,
 } from "./lib.js";
 import { presetText, ACTION_SPECS, AFTER_CHOICES, BODY_KINDS, CONDITION_FIELDS, METHODS, PATH_KINDS, TRIGGER_FIELDS, ruleText, switchAction } from "./ruleform.js";
 
@@ -258,7 +260,6 @@ const dot = (state) => h("span", { class: `dot ${STATE_CLASS[state] || "off"}`, 
 
 async function profilesPage(main, life) {
   let profiles = [];
-  let templates = [];
   const open = new Set();
   const errors = new Map(); // name -> {error, output}: the last start that failed
   // name -> {text, version, problems, dirty, restart, saving} or {loading: true}; kept
@@ -269,7 +270,7 @@ async function profilesPage(main, life) {
 
   const list = h("div", { class: "list" });
   const form = h("div");
-  const newButton = h("button", { class: "primary", onclick: () => showCreate(true) }, "新建");
+  const newButton = h("button", { class: "primary", onclick: () => showCreate(true) }, "新建代理");
   main.append(
     h(
       "header",
@@ -555,67 +556,64 @@ async function profilesPage(main, life) {
     load();
   }
 
-  async function showCreate(show) {
+  function showCreate(show) {
     creating = show;
     if (!show) {
       form.replaceChildren();
       return render();
     }
-    if (!templates.length) {
-      const result = await api("GET", "/api/templates");
-      if (life.ended) return;
-      if (!result.ok) return failed(result);
-      templates = result.data;
-    }
-    let template = templates[0].name;
-    const name = h("input", { placeholder: "名称", "aria-label": "代理名称", required: true });
-    const origins = h("textarea", { class: "mono", rows: 2, "aria-label": "上游地址" });
-    const originsBox = h("label", { class: "field" }, "上游地址（每行一个，填写 http:// 或 https:// 完整地址）", origins);
-    const preview = h("div");
-    const pick = (value) => {
-      template = value;
-      const t = templates.find((x) => x.name === value);
-      const reverse = t.modes.filter((m) => "reverse" in m);
-      originsBox.hidden = reverse.length === 0;
-      origins.required = reverse.length > 0;
-      origins.rows = Math.max(1, reverse.length);
-      origins.placeholder = reverse.map((m) => m.reverse).join("\n");
-      preview.replaceChildren(h("p", { class: "muted" }, reverse.length
-        ? `填写 ${reverse.length} 个真实上游。创建后会显示分配到的本机端口。`
-        : "应用无需更改 Base URL；启动后将客户端设置为使用此代理。"));
+    let kind = "reverse";
+    const name = h("input", { "aria-label": "代理名称", class: "mono" });
+    const origins = h("textarea", { class: "mono", rows: 2, "aria-label": "真实服务的地址", placeholder: "https://api.mycompany.com" });
+    const originsBox = h("label", { class: "field wide" }, h("span", { class: "k" }, "真实服务的地址"), origins);
+    const hint = h("p", { class: "muted" });
+    const choices = h("div", { class: "segmented kinds", role: "radiogroup" });
+    const plan = () => newProxyPlan(kind, origins.value, name.value, profiles.map((p) => p.name));
+    const refresh = () => {
+      const guess = newProxyPlan(kind, origins.value, "", profiles.map((p) => p.name));
+      name.placeholder = guess.name || "名称";
     };
+    const pick = (value) => {
+      kind = value;
+      for (const button of choices.children) button.classList.toggle("on", button.dataset.kind === kind);
+      originsBox.hidden = kind === "forward";
+      hint.textContent = NEW_PROXY_KINDS.find((k) => k.kind === kind).hint +
+        (kind === "reverse" ? " 有两个服务时，每行一个。" : "");
+      refresh();
+    };
+    choices.append(...NEW_PROXY_KINDS.map((k) => h("button", { type: "button", "data-kind": k.kind, onclick: () => pick(k.kind) }, k.label)));
+    origins.addEventListener("input", refresh);
     const submit = async (event) => {
       event.preventDefault();
-      const lines = origins.value.split("\n").map((s) => s.trim()).filter(Boolean);
-      const required = templates.find((item) => item.name === template).modes.filter((mode) => "reverse" in mode).length;
-      if (required && (lines.length !== required || lines.some((line) => {
-        const url = httpURL(line);
-        return !url || url.username || url.password || url.pathname !== "/" || url.search || url.hash ||
-          url.hostname === "api.example.com";
-      }))) {
-        origins.focus();
-        return notice(`请填写 ${required} 个有效的 http:// 或 https:// 上游地址。`);
+      const chosen = plan();
+      if (chosen.error) {
+        if (!originsBox.hidden) origins.focus();
+        return notice(chosen.error);
       }
-      const result = await api("POST", "/api/profiles", { template, name: name.value.trim(), origins: originsBox.hidden ? [] : lines });
+      const result = await api("POST", "/api/profiles", { template: chosen.template, name: chosen.name, origins: chosen.origins });
       if (life.ended) return;
       if (!result.ok) return failed(result);
       selectedProfile = result.data.name;
       storage.write("profile", selectedProfile);
       open.add(result.data.name);
       showCreate(false);
+      notice(`已创建「${result.data.name}」并设为当前代理。点「启动」就能用了。`, "ok");
       load();
     };
     form.replaceChildren(
       h(
         "form",
         { class: "panel create", onsubmit: submit },
-        h("div", { class: "bar" }, select(templates.map((t) => t.name), template, pick), name, spacer(), h("button", { type: "button", onclick: () => showCreate(false) }, "取消"), h("button", { class: "primary", type: "submit" }, "创建")),
+        h("h2", {}, "应用怎么连到代理？"),
+        choices,
+        hint,
         originsBox,
-        preview,
+        h("label", { class: "field" }, h("span", { class: "k" }, "名称"), name),
+        h("div", { class: "bar" }, spacer(), h("button", { type: "button", onclick: () => showCreate(false) }, "取消"), h("button", { class: "primary", type: "submit" }, "创建")),
       ),
     );
-    pick(template);
-    name.focus();
+    pick(kind);
+    origins.focus();
     render();
   }
 
