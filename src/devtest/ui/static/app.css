@@ -73,8 +73,11 @@ main { padding: clamp(16px, 3vw, 38px); min-width: 0; }
 .recipe-target label { width: 140px; max-width: 100%; }
 .recipe-target label:nth-child(2) { width: 28ch; }
 .recipe-target input, .recipe-target select { width: 100%; }
-.recipe-sentence { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 14px; font-size: 16px; font-weight: 600; }
-.recipe-sentence input { width: 74px; font-variant-numeric: tabular-nums; }
+.recipe-sentence { display: grid; gap: 8px; margin-top: 14px; font-size: 16px; font-weight: 600; justify-items: start; }
+.recipe-step { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.recipe-sentence input { width: 84px; font-variant-numeric: tabular-nums; }
+.recipe-target label.check { width: auto; display: flex; align-items: center; gap: 6px; align-self: end; }
+.recipe-target label.check input { width: auto; }
 .run-summary, .journal-card { padding: clamp(15px, 3vw, 28px); margin-bottom: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
 .round-state { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-block: 16px 12px; padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, currentColor 7%, var(--panel)); }
 .round-state h2 { font-size: 20px; }

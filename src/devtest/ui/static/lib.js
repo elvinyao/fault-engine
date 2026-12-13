@@ -40,23 +40,234 @@ export function escapePath(path) {
 
 const isMapping = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-// {method, path, times, status} when ``rule`` is exactly what the request page's sentence
-// says ("METHOD path: the first n times return status, then pass through"), else null: a rule
-// refined in the advanced editor is never rewritten from the sentence.
-export function retrySentence(rule) {
+// ---------------------------------------------------------------- scenes (spec §8.2)
+// The request page's sentence: "METHOD path: <when> <fault>, then pass through". A scene is
+// {method, path, prefix, mode, n, steps: [{fault, value, times}], recovered}; ``n`` and a
+// step's ``times`` are used only where the mode has them.
+
+// Faults the sentence offers. ``step`` builds the rule's action from the fault's one value,
+// ``value`` reads it back (undefined: not this fault), and ``expect`` is the result a client
+// sees (null: the upstream's own status, for faults that change a real response).
+export const FAULTS = {
+  status: {
+    label: "返回状态码",
+    param: { label: "状态码", def: 503, min: 200, max: 599, integer: true },
+    step: (v) => ({ action: "respond", status: v }),
+    value: (a) => (a.action === "respond" && Object.keys(a).length === 2 && Number.isInteger(a.status) ? a.status : undefined),
+    expect: (v) => v,
+    text: (v) => `返回 ${v}`,
+  },
+  timeout: {
+    label: "超时",
+    param: { label: "挂起", def: 30, min: 0.1, max: 3600, unit: "秒" },
+    step: (v) => ({ action: "timeout", seconds: v }),
+    value: (a) => (a.action === "timeout" && Object.keys(a).length === 2 && typeof a.seconds === "number" ? a.seconds : undefined),
+    expect: () => "timeout",
+    text: (v) => `挂起 ${v} 秒后超时`,
+  },
+  disconnect: {
+    label: "断开连接",
+    step: () => ({ action: "disconnect", mode: "reset" }),
+    value: (a) => (a.action === "disconnect" && Object.keys(a).length === 2 && a.mode === "reset" ? null : undefined),
+    expect: () => "reset",
+    text: () => "断开连接",
+  },
+  delay: {
+    label: "慢响应",
+    param: { label: "先等", def: 3, min: 0.1, max: 3600, unit: "秒" },
+    step: (v) => ({ action: "delay_before", seconds: v }),
+    value: (a) => (a.action === "delay_before" && Object.keys(a).length === 2 && typeof a.seconds === "number" ? a.seconds : undefined),
+    expect: () => null,
+    text: (v) => `先等 ${v} 秒再转发`,
+  },
+  slow_body: {
+    label: "很慢地发送正文",
+    param: { label: "每秒", def: 1024, min: 1, max: 1_000_000_000, unit: "字节", integer: true },
+    step: (v) => ({ action: "slow_body", bytes_per_second: v }),
+    value: (a) => (a.action === "slow_body" && Object.keys(a).length === 2 && Number.isInteger(a.bytes_per_second) ? a.bytes_per_second : undefined),
+    expect: () => null,
+    text: (v) => `每秒只发 ${v} 字节正文`,
+  },
+  truncate: {
+    label: "只发一半正文",
+    step: () => ({ action: "truncate", after_percent: 50 }),
+    value: (a) => (a.action === "truncate" && Object.keys(a).length === 2 && a.after_percent === 50 ? null : undefined),
+    expect: () => null,
+    text: () => "只发一半正文后断开",
+  },
+  malform: {
+    label: "坏数据",
+    choices: [["invalid_json", "坏 JSON"], ["empty", "空正文"], ["wrong_content_type", "返回 HTML"]],
+    param: { def: "invalid_json" },
+    step: (v) => ({ action: "malform", kind: v }),
+    value: (a) => (a.action === "malform" && Object.keys(a).length === 2 && ["invalid_json", "empty", "wrong_content_type"].includes(a.kind) ? a.kind : undefined),
+    expect: () => null,
+    text: (v) => ({ invalid_json: "返回坏 JSON", empty: "返回空正文", wrong_content_type: "返回 HTML 代替 JSON" })[v],
+  },
+  redirect: {
+    label: "循环重定向",
+    step: () => ({ action: "redirect", loop: true }),
+    value: (a) => (a.action === "redirect" && Object.keys(a).length === 2 && a.loop === true ? null : undefined),
+    expect: () => 302,
+    text: () => "重定向回自己（循环）",
+  },
+};
+
+// When the fault happens. ``n`` is the mode's one number (absent for "always").
+export const MODES = {
+  first: { label: "前 N 次", n: { def: 2, min: 1, max: 99, unit: "次" } },
+  from: { label: "从第 N 次起", n: { def: 3, min: 2, max: 99, unit: "次" } },
+  every: { label: "每 N 次一次", n: { def: 3, min: 2, max: 99, unit: "次" } },
+  window: { label: "持续 N 秒", n: { def: 30, min: 1, max: 3600, unit: "秒" } },
+  always: { label: "每次" },
+  random: { label: "随机 N%", n: { def: 25, min: 1, max: 99, unit: "%" } },
+};
+
+export const MAX_STEPS = 3;
+
+function faultOf(action) {
+  if (!isMapping(action)) return null;
+  for (const [fault, f] of Object.entries(FAULTS)) {
+    const value = f.value(action);
+    if (value !== undefined) return { fault, value };
+  }
+  return null;
+}
+
+export function stepOf(step) {
+  return { ...FAULTS[step.fault].step(step.value) };
+}
+
+// The rule the sentence saves (without its id).
+export function sceneRule(scene) {
+  const path_regex = escapePath(scene.path) + (scene.prefix ? ".*" : "");
+  const rule = { match: { methods: [scene.method], path_regex } };
+  if (scene.mode === "first") {
+    rule.sequence = scene.steps.map((step) => ({ ...stepOf(step), repeat: step.times }));
+    rule.after_sequence = "passthrough";
+    return rule;
+  }
+  const trigger = {
+    from: { start_at: scene.n },
+    every: { every_nth: scene.n },
+    window: { window: { fail_for: scene.n } },
+    random: { probability: scene.n / 100 },
+    always: null,
+  }[scene.mode];
+  if (trigger) rule.trigger = trigger;
+  rule.sequence = [stepOf(scene.steps[0])];
+  rule.after_sequence = "repeat_last";
+  return rule;
+}
+
+// The scene a rule says, when the sentence can say all of it; else null, and the sentence
+// never rewrites the rule (it was refined in the rule editor).
+export function sceneOf(rule) {
   if (!isMapping(rule)) return null;
-  const { id, match, sequence, after_sequence = "passthrough", enabled = true, ...rest } = rule;
-  if (typeof id !== "string" || Object.keys(rest).length || after_sequence !== "passthrough" || enabled !== true) return null;
+  const { id, match, sequence, trigger, after_sequence = "passthrough", enabled = true, ...rest } = rule;
+  if (typeof id !== "string" || Object.keys(rest).length || enabled !== true) return null;
   if (!isMapping(match)) return null;
   const { methods, path_regex, ...conditions } = match;
   if (Object.keys(conditions).length || !Array.isArray(methods) || methods.length !== 1 || typeof methods[0] !== "string") return null;
   if (typeof path_regex !== "string") return null;
-  const path = path_regex.replace(/\\(.)/g, "$1");
-  if (escapePath(path) !== path_regex) return null;
-  if (!Array.isArray(sequence) || sequence.length !== 1 || !isMapping(sequence[0])) return null;
-  const { action, status, repeat = 1, ...more } = sequence[0];
-  if (Object.keys(more).length || action !== "respond" || !Number.isInteger(status) || !Number.isInteger(repeat)) return null;
-  return { method: methods[0], path, times: repeat, status };
+  let prefix = false;
+  let body = path_regex;
+  if (body.endsWith(".*") && !body.endsWith("\\.*")) {
+    prefix = true;
+    body = body.slice(0, -2);
+  }
+  const path = body.replace(/\\(.)/g, "$1");
+  if (escapePath(path) !== body || !path.startsWith("/")) return null;
+  if (!Array.isArray(sequence) || sequence.length < 1) return null;
+  const steps = [];
+  for (const item of sequence) {
+    if (!isMapping(item)) return null;
+    const { repeat = 1, ...action } = item;
+    if (!Number.isInteger(repeat) || repeat < 1) return null;
+    const found = faultOf(action);
+    if (!found) return null;
+    steps.push({ ...found, times: repeat });
+  }
+  const scene = { method: methods[0], path, prefix, steps };
+  if (after_sequence === "passthrough" && trigger === undefined) {
+    if (steps.length > MAX_STEPS) return null;
+    return { ...scene, mode: "first", n: steps[0].times };
+  }
+  if (after_sequence !== "repeat_last" || steps.length !== 1 || steps[0].times !== 1) return null;
+  if (trigger === undefined) return { ...scene, mode: "always" };
+  if (!isMapping(trigger) || Object.keys(trigger).length !== 1) return null;
+  const [[key, value]] = Object.entries(trigger);
+  if (key === "start_at" && Number.isInteger(value) && value >= 2) return { ...scene, mode: "from", n: value };
+  if (key === "every_nth" && Number.isInteger(value) && value >= 2) return { ...scene, mode: "every", n: value };
+  if (key === "probability" && typeof value === "number" && value > 0 && value < 1) {
+    return { ...scene, mode: "random", n: Math.round(value * 100) };
+  }
+  if (key === "window" && isMapping(value) && Object.keys(value).length === 1 && typeof value.fail_for === "number") {
+    return { ...scene, mode: "window", n: value.fail_for };
+  }
+  return null;
+}
+
+// A round remembered by an older page: {times, status} meant "the first n times return status".
+export function upgradeRun(run) {
+  if (!isMapping(run) || Array.isArray(run.steps)) return run;
+  const { times, status, ...rest } = run;
+  return { ...rest, prefix: false, mode: "first", n: times, steps: [{ fault: "status", value: status, times }] };
+}
+
+// What each request of a round should get, as [{expect, label}]: ``expect`` is a status or an
+// outcome (timeout, reset) as verify compares it, ``label`` says it in words. Null when the
+// round has no fixed order (a time window or sampling).
+export function expectedOf(scene) {
+  const fault = (step) => {
+    const f = FAULTS[step.fault];
+    const expect = f.expect(step.value);
+    return { expect: expect ?? scene.recovered, label: f.text(step.value), fault: true };
+  };
+  const pass = { expect: scene.recovered, label: "放行", fault: false };
+  if (scene.mode === "first") {
+    return [...scene.steps.flatMap((step) => Array(step.times).fill(fault(step))), pass];
+  }
+  if (scene.mode === "from") return [...Array(scene.n - 1).fill(pass), fault(scene.steps[0]), fault(scene.steps[0])];
+  if (scene.mode === "every") return [...Array(scene.n - 1).fill(pass), fault(scene.steps[0])];
+  if (scene.mode === "always") return Array(3).fill(fault(scene.steps[0]));
+  return null;
+}
+
+// What the next request gets after ``count`` requests of this rule (counted from 0).
+export function nextOf(scene, count) {
+  const list = expectedOf(scene);
+  if (scene.mode === "window") return `${scene.n} 秒内：${FAULTS[scene.steps[0].fault].text(scene.steps[0].value)}，之后放行`;
+  if (scene.mode === "random") return `约 ${scene.n}% 的请求：${FAULTS[scene.steps[0].fault].text(scene.steps[0].value)}`;
+  if (scene.mode === "from") return count + 1 >= scene.n ? list[scene.n - 1].label : "放行";
+  if (scene.mode === "every") return (count + 1) % scene.n === 0 ? list[scene.n - 1].label : "放行";
+  if (scene.mode === "always") return list[0].label;
+  return count < list.length - 1 ? list[count].label : "放行";
+}
+
+// The scene in one line, for a rule's summary.
+export function sceneText(scene) {
+  const what = scene.steps.map((step, i) => {
+    const text = FAULTS[step.fault].text(step.value);
+    return scene.mode === "first" ? `${i ? "然后" : "前"} ${step.times} 次${text}` : text;
+  }).join("，");
+  const when = {
+    first: "",
+    from: `从第 ${scene.n} 次起每次`,
+    every: `每 ${scene.n} 次有一次`,
+    window: `第一次起 ${scene.n} 秒内每次`,
+    always: "每次",
+    random: `约 ${scene.n}% 的请求`,
+  }[scene.mode];
+  const tail = scene.mode === "first" ? "，之后放行" : scene.mode === "window" ? "，之后放行" : "";
+  return `${scene.method} ${scene.path}${scene.prefix ? " 及子路径" : ""}：${when}${what}${tail}`;
+}
+
+// A result as the page says it: a status stays a number; an outcome gets its Chinese name.
+export function resultLabel(result) {
+  if (result == null) return "";
+  if (Number.isInteger(result)) return String(result);
+  return ({ timeout: "超时", reset: "断开", closed: "断开", client_closed: "客户端已断开", error: "出错" })[result] || String(result);
 }
 
 // The longest prefix of ``path`` that ``known`` holds: where to show a problem.

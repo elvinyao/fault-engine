@@ -12,7 +12,16 @@ import {
   parseValue,
   pathKey,
   resultOf,
-  retrySentence,
+  sceneOf,
+  sceneRule,
+  sceneText,
+  expectedOf,
+  nextOf,
+  upgradeRun,
+  resultLabel,
+  FAULTS,
+  MODES,
+  MAX_STEPS,
   shortTime,
   statusList,
   stepTitle,
@@ -88,7 +97,7 @@ const storage = {
 let profilesInWorkspace = [];
 let selectedProfile = storage.read("profile") || "";
 const runs = new Map();
-const currentRun = (name) => runs.get(name) || storage.read(`run.${name}`);
+const currentRun = (name) => upgradeRun(runs.get(name) || storage.read(`run.${name}`));
 function rememberRun(name, run) {
   runs.set(name, run);
   storage.write(`run.${name}`, run);
@@ -1477,7 +1486,7 @@ async function scriptsPage(main, life) {
 // ---------------------------------------------------------------- 请求 (requests)
 
 const MAX_ROWS = 500;
-const REFINED = "规则已在高级编辑器中修改";
+const REFINED = "这条规则已在规则页细化，句子不再改写它";
 // A request log entry lists its terminal action first (reqlog.py); spec §6.
 const TERMINAL_ACTIONS = ["respond", "redirect", "timeout", "disconnect"];
 
@@ -1513,7 +1522,7 @@ async function requestsPage(main, life) {
     return;
   }
   const filter = { profile: profile.name, rule: "", status: "" };
-  let run = currentRun(profile.name);
+  let run = upgradeRun(currentRun(profile.name));
   let runOnly = Boolean(run);
   let verdict = null;
   // Shown instead of the next-request forecast when the scene's rule is not what the
@@ -1601,27 +1610,97 @@ async function requestsPage(main, life) {
     } }, "发送测试请求");
   }
 
+  // The sentence (spec §8.2): "METHOD path: <when> <fault>, then pass through".
   function showRecipe(entry = null, existing = null) {
     const rulesets = demo ? profile.rulesets.filter((name) => name === DEMO_PROFILE) : profile.rulesets;
-    if (!rulesets.length) return notice("本配置未关联可用的规则集。请先在连接页面的高级设置中关联。");
-    const path = h("input", { required: true, name: "path", readonly: demo, value: demo ? DEMO_PATH : existing?.path ?? (entry ? httpURL(entry.url)?.pathname || "" : ""), placeholder: "/v1/orders", "aria-label": "请求路径" });
-    const method = h("input", { required: true, name: "method", readonly: demo, value: demo ? "GET" : existing?.method ?? entry?.method ?? "GET", "aria-label": "请求方法" });
-    const set = select(rulesets, existing?.set ?? rulesets[0], () => {}, { name: "set", disabled: Boolean(existing), "aria-label": "规则集" });
-    const number = (name, label, value, min, max) => h("input", { name, type: "number", required: true, value, min, max, "aria-label": label });
-    const times = number("times", "故障次数", existing?.times ?? 2, 1, 99);
-    const status = number("status", "故障状态码", existing?.status ?? 503, 400, 599);
-    const recovered = number("recovered", "预期恢复状态码", existing?.recovered ?? 200, 100, 599);
+    if (!rulesets.length) return notice("这个代理没有规则列表。请在代理页的「编辑 YAML」里添加 rulesets。");
+    const scene = existing
+      ? structuredClone({ ...existing, steps: existing.steps })
+      : { method: demo ? "GET" : entry?.method ?? "GET", path: demo ? DEMO_PATH : entry ? httpURL(entry.url)?.pathname || "" : "",
+          prefix: false, mode: "first", n: 2, steps: [{ fault: "status", value: 503, times: 2 }], recovered: 200, set: rulesets[0] };
+    const path = h("input", { required: true, name: "path", readonly: demo, value: scene.path, placeholder: "/v1/orders", "aria-label": "请求路径" });
+    const method = h("input", { required: true, name: "method", readonly: demo, value: scene.method, "aria-label": "请求方法" });
+    const prefix = h("input", { type: "checkbox", name: "prefix", checked: scene.prefix, disabled: demo });
+    const set = select(rulesets, existing?.set ?? rulesets[0], () => {}, { name: "set", disabled: Boolean(existing), "aria-label": "规则列表" });
+    const number = (name, label, value, spec) => h("input", {
+      name, type: "number", required: true, value, min: spec.min, max: spec.max, step: spec.integer ? 1 : "any", "aria-label": label, class: "small",
+    });
+    const recovered = number("recovered", "预期上游状态码", scene.recovered, { min: 100, max: 599, integer: true });
+    const sentence = h("div", { class: "recipe-sentence" });
     const submit = h("button", { type: "submit", class: "primary" }, "保存规则并开始本轮");
     const cancel = h("button", { type: "button", onclick: () => { draft = false; recipe.replaceChildren(); } }, "取消");
+
+    // A step's fault and its one value: a fault change keeps nothing but the new default.
+    function faultControls(step, i) {
+      const f = FAULTS[step.fault];
+      const kind = select(Object.entries(FAULTS).map(([key, x]) => [key, x.label]), step.fault, (fault) => {
+        step.fault = fault;
+        step.value = FAULTS[fault].param?.def ?? null;
+        drawSentence();
+      }, { name: `fault-${i}`, "aria-label": "故障" });
+      if (!f.param) return [kind];
+      if (f.choices) {
+        return [kind, select(f.choices, step.value, (v) => (step.value = v), { name: `value-${i}`, "aria-label": "故障内容" })];
+      }
+      const value = number(`value-${i}`, f.param.label, step.value, f.param);
+      value.addEventListener("input", (e) => (step.value = Number(e.target.value)));
+      return [kind, value, f.param.unit || null].filter((x) => x != null);
+    }
+
+    function drawSentence() {
+      const mode = MODES[scene.mode];
+      const pick = select(Object.entries(MODES).map(([key, x]) => [key, x.label]), scene.mode, (value) => {
+        scene.mode = value;
+        scene.n = MODES[value].n?.def ?? scene.n;
+        if (value === "first") scene.steps[0].times = scene.n;
+        else scene.steps = [{ ...scene.steps[0], times: 1 }];
+        drawSentence();
+      }, { name: "mode", "aria-label": "什么时候" });
+      const parts = [pick];
+      if (mode.n) {
+        const n = number("n", "次数或时长", scene.mode === "first" ? scene.steps[0].times : scene.n, { ...mode.n, integer: scene.mode !== "window" });
+        n.addEventListener("input", (e) => {
+          scene.n = Number(e.target.value);
+          if (scene.mode === "first") scene.steps[0].times = scene.n;
+        });
+        parts.push(n, mode.n.unit);
+      }
+      const rows = [h("div", { class: "recipe-step" }, ...parts, ...faultControls(scene.steps[0], 0))];
+      if (scene.mode === "first") {
+        scene.steps.slice(1).forEach((step, k) => {
+          const i = k + 1;
+          const times = number(`times-${i}`, "次数", step.times, { min: 1, max: 99, integer: true });
+          times.addEventListener("input", (e) => (step.times = Number(e.target.value)));
+          rows.push(h("div", { class: "recipe-step" }, "然后", times, "次", ...faultControls(step, i),
+            h("button", { type: "button", class: "icon x", title: "删除这一步", onclick: () => { scene.steps.splice(i, 1); drawSentence(); } }, "×")));
+        });
+        if (scene.steps.length < MAX_STEPS) {
+          rows.push(h("button", { type: "button", class: "link", onclick: () => {
+            scene.steps.push({ fault: "timeout", value: FAULTS.timeout.param.def, times: 1 });
+            drawSentence();
+          } }, "+ 再加一步"));
+        }
+      }
+      rows.push(h("div", { class: "recipe-step" }, "放行的请求预期上游返回", recovered, "。"));
+      replace(sentence, ...rows);
+    }
+    drawSentence();
+
     draft = true;
     recipe.replaceChildren(h("form", { class: "panel recipe", onsubmit: async (event) => {
       event.preventDefault();
       if (pending) return;
-      const values = { path: path.value.trim(), method: method.value.trim().toUpperCase(), set: set.value, times: Number(times.value), status: Number(status.value), recovered: Number(recovered.value) };
-      const range = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+      const values = { ...scene, path: path.value.trim(), method: method.value.trim().toUpperCase(), prefix: prefix.checked, set: set.value, recovered: Number(recovered.value) };
+      const inRange = (value, spec) => typeof value === "number" && Number.isFinite(value) && value >= spec.min && value <= spec.max && (!spec.integer || Number.isInteger(value));
+      const stepsOk = values.steps.every((step) => {
+        const f = FAULTS[step.fault];
+        const valueOk = !f.param || (f.choices ? f.choices.some(([key]) => key === step.value) : inRange(step.value, f.param));
+        return valueOk && inRange(step.times, { min: 1, max: 99, integer: true });
+      });
+      const nOk = !MODES[values.mode].n || inRange(values.n, { ...MODES[values.mode].n, integer: values.mode !== "window" });
       if (!/^\/[^?#\s]*$/.test(values.path) || !/^[A-Z][A-Z0-9-]*$/.test(values.method) || values.method === "CONNECT" ||
-          !range(values.times, 1, 99) || !range(values.status, 400, 599) || !range(values.recovered, 100, 599)) {
-        return notice("请输入有效的请求方法、路径和状态码；故障次数为 1–99。");
+          !stepsOk || !nOk || !inRange(values.recovered, { min: 100, max: 599, integer: true })) {
+        return notice("请检查方法、路径和各个数字：路径以 / 开头，次数为整数，数值在允许范围内。");
       }
       pending = submit.disabled = cancel.disabled = true;
       try {
@@ -1629,24 +1708,23 @@ async function requestsPage(main, life) {
         if (life.ended) return;
         if (!result.ok) return failed(result);
         const { data, version, text } = result.data;
-        if (!Array.isArray(data?.rules)) return notice("该规则集有格式错误，请先在高级规则中修复。");
+        if (!Array.isArray(data?.rules)) return notice("规则列表的 YAML 有错误，请先在规则页修复。");
         if (/(^|\s)#/m.test(text || "") && !confirm("保存会重新生成 YAML 并移除注释，继续？")) return;
         const previous = demo ? { rule: "retry-1" } :
           existing || (run?.set === values.set && run.path === values.path && run.method === values.method ? run : null);
         const i = previous ? data.rules.findIndex((item) => item?.id === previous.rule) : -1;
         // The sentence rewrites only a rule it can say in full; anything refined in the
-        // advanced editor (conditions, scope, trigger, more steps) stays as it is.
-        if (i >= 0 && !retrySentence(data.rules[i])) {
+        // rule editor (conditions, scope, stacked actions) stays as it is.
+        if (i >= 0 && !sceneOf(data.rules[i])) {
           if (previous === run) setRuleNote(REFINED);
-          return notice(`规则 ${previous.rule} 已在高级编辑器中修改，请在高级规则中调整。`);
+          return notice(`规则 ${previous.rule} 已在规则页细化，请在规则页调整。`);
         }
         let id = i >= 0 ? previous.rule : "retry-1";
         if (i < 0) {
           let n = 1;
           while (data.rules.some((rule) => rule?.id === id)) id = `retry-${++n}`;
         }
-        const rule = { ...(i >= 0 ? data.rules[i] : {}), id, match: { methods: [values.method], path_regex: escapePath(values.path) },
-          sequence: [{ action: "respond", status: values.status, repeat: values.times }], after_sequence: "passthrough" };
+        const rule = { id, ...sceneRule(values) };
         const updated = data.rules.slice();
         // A new scene rule goes first: the first matching terminal rule wins (spec §3.3), so
         // the request just described is answered by it, as the newest stub is in WireMock.
@@ -1655,13 +1733,13 @@ async function requestsPage(main, life) {
         const saved = await api("PUT", `/api/rulesets/${enc(values.set)}`, { data: { ...data, rules: updated }, version });
         if (life.ended) return;
         if (!saved.ok) return failed(saved);
-        run = { ...values, rule: id, since: null };
+        run = { ...values, n: values.mode === "first" ? values.steps[0].times : values.n, rule: id, since: null };
         rememberRun(profile.name, run);
         ruleNote = "";
         draft = false;
         recipe.replaceChildren();
         if (saved.data.reloaded.some((item) => item.profile === profile.name && !item.ok)) {
-          return notice("规则已保存，但未能重新加载。请检查连接状态，重启后点击「开始重测」。");
+          return notice("规则已保存，但代理没能重新加载。请在代理页重启后点「重新开始本轮」。");
         }
         await beginRun();
       } finally {
@@ -1669,15 +1747,17 @@ async function requestsPage(main, life) {
         if (!life.ended) render();
       }
     } },
-      h("header", { class: "bar" }, h("h2", {}, entry ? "从请求创建规则" : existing ? "调整重试规则" : "配置常用重试"),
-        spacer(), h("a", { href: `#/rules?set=${enc(set.value)}` }, "高级规则 / YAML")),
+      h("header", { class: "bar" }, h("h2", {}, entry ? "从请求创建规则" : existing ? "修改场景" : "新建场景"),
+        spacer(), h("a", { href: `#/rules?set=${enc(set.value)}` }, "在规则页编辑")),
       h("div", { class: "recipe-target" },
-        h("label", { class: "field" }, "方法", method), h("label", { class: "field" }, "精确路径", path), h("label", { class: "field" }, "规则集", set)),
-      h("div", { class: "recipe-sentence" }, "前", times, "次返回", status, "，之后正常放行，预期上游返回", recovered, "。"),
-        h("p", { class: "muted" }, demo ? "此场景只测试内置模拟订单。结果不代表你的应用。" : "仅带入方法和路径，不复制请求头或正文。放行时，以真实上游响应为准。"),
+        h("label", { class: "field" }, "方法", method), h("label", { class: "field" }, "路径", path),
+        h("label", { class: "check" }, prefix, "包括子路径"),
+        rulesets.length > 1 ? h("label", { class: "field" }, "规则列表", set) : null),
+      sentence,
+      h("p", { class: "muted" }, demo ? "此场景只测试内置模拟订单。结果不代表你的应用。" : "只带入方法和路径，不复制请求头和正文。放行时以真实上游的响应为准。"),
       h("div", { class: "bar" }, spacer(), cancel, submit),
     ));
-    (demo ? times : path).focus();
+    (demo ? sentence.querySelector("select") : path).focus();
   }
 
   // The scene's rule as saved: a sentence-sized edit made in the advanced editor updates
@@ -1691,8 +1771,8 @@ async function requestsPage(main, life) {
     if (life.ended || mine !== synced || run !== asked || !result.ok) return;
     const rules = Array.isArray(result.data.data?.rules) ? result.data.data.rules : [];
     const saved = rules.find((rule) => rule?.id === asked.rule);
-    const sentence = retrySentence(saved);
-    if (sentence && ["method", "path", "times", "status"].some((key) => sentence[key] !== run[key])) {
+    const sentence = sceneOf(saved);
+    if (sentence && ["method", "path", "prefix", "mode", "n", "steps"].some((key) => JSON.stringify(sentence[key]) !== JSON.stringify(run[key]))) {
       run = { ...run, ...sentence };
       rememberRun(profile.name, run);
       verdict = null;
@@ -1732,66 +1812,73 @@ async function requestsPage(main, life) {
   }
 
   function inRun(entry) {
+    const pathname = httpURL(entry.url)?.pathname;
     return run?.since && entry.profile === profile.name && entry.method === run.method &&
-      httpURL(entry.url)?.pathname === run.path && Date.parse(entry.ts) >= Date.parse(run.since);
+      (run.prefix ? pathname?.startsWith(run.path) : pathname === run.path) && Date.parse(entry.ts) >= Date.parse(run.since);
   }
 
   function renderRun() {
     if (!run) return;
     const actual = verdict?.actual.statuses ?? rows.filter(inRun).reverse().map(resultOf).filter((value) => value != null);
-    const expected = [...Array(run.times).fill(run.status), run.recovered];
+    const plan = expectedOf(run);
+    const expected = plan ? plan.map((item) => item.expect) : null;
     // A request of this round answered by another rule makes the forecast wrong: one ahead
-    // of the scene's rule (an earlier ruleset, or moved up in the advanced editor) shadows
-    // it, or one after it answers once the scene passes requests through (spec §3.3).
+    // of the scene's rule (an earlier ruleset, or moved up in the rule editor) shadows it,
+    // or one after it answers once the scene passes requests through (spec §3.3).
     const other = rows.find((entry) => inRun(entry) && (
       (Array.isArray(entry.shadowed) && entry.shadowed.some((s) => s?.rule === run.rule && s?.ruleset === run.set)) ||
       (entry.rule && entry.rule !== run.rule && TERMINAL_ACTIONS.includes(entry.actions?.[0]))));
-    const next = ruleNote || (!run.since ? "启动代理后，点击「开始重测」。" : !counterProfile ? "代理未运行" :
-      counter && counter.count >= run.times ? `下一次请求将放行（预期 ${run.recovered}）` : `下一次请求将返回 ${run.status}`);
+    const next = ruleNote || (!run.since ? "启动代理后，点「重新开始本轮」。" : !counterProfile ? "代理没有运行" :
+      `下一次请求：${nextOf(run, counter?.count ?? 0)}`);
     const title = verdict ? (verdict.matched ? (demo ? "演示通过" : "本轮通过") : verdict.complete ? "本轮未通过" : "日志不完整") : "本轮进度";
-    const check = h("button", { class: demo ? "" : "primary", type: "button", disabled: !run.since || pending || sending, onclick: async () => {
+    const check = expected && h("button", { class: demo ? "" : "primary", type: "button", disabled: !run.since || pending || sending, onclick: async () => {
       const checked = run;
-      const result = await api("POST", "/api/verify", { profile: profile.name, path: checked.path, method: checked.method, since: checked.since, count: expected.length, statuses: expected.join(",") });
+      // A path prefix is not something verify filters by: the scene's own rule is.
+      const where = checked.prefix ? { rule: checked.rule } : { path: checked.path };
+      const result = await api("POST", "/api/verify", { profile: profile.name, ...where, method: checked.method, since: checked.since, count: expected.length, statuses: expected.join(",") });
       if (life.ended || run !== checked) return;
       if (!result.ok) return failed(result);
       verdict = result.data;
       renderRun();
-    } }, "验收本轮");
+    } }, "检查本轮");
+    const restart = h("button", { type: "button", disabled: pending || sending, onclick: async () => {
+      pending = true;
+      renderRun();
+      try { await beginRun(); } finally { pending = false; if (!life.ended) renderRun(); }
+    } }, "重新开始本轮");
+    const steps = plan
+      ? plan.map((item, i) => {
+          const seen = actual[i];
+          const state = seen == null ? "待发送" : seen === item.expect ? "✓ 符合" : `${resultLabel(seen)} · 不符`;
+          return h("li", { class: seen == null ? "muted" : seen === item.expect ? "run-pass" : "bad-text" },
+            h("span", {}, `第 ${i + 1} 次`), h("strong", {}, item.label), h("span", {}, state));
+        })
+      : actual.map((seen, i) => h("li", {}, h("span", {}, `第 ${i + 1} 次`), h("strong", {}, resultLabel(seen))));
     replace(summary,
       h("header", { class: "bar" }, h("div", {},
-        h("div", { class: "eyebrow" }, demo ? "演示数据 · 不代表应用验证" : "应用流量 · 重试验证"),
-        h("h1", {}, "重试测试"), h("code", {}, `${run.method} ${run.path}`)),
-        spacer(), h("button", { type: "button", disabled: pending || sending, onclick: () => showRecipe(null, run) }, "修改场景"),
-        h("button", { type: "button", disabled: pending || sending, onclick: async () => {
-          pending = true;
-          renderRun();
-          try { await beginRun(); } finally { pending = false; if (!life.ended) renderRun(); }
-        } }, run.since ? "重测" : "开始重测")),
+        h("div", { class: "eyebrow" }, demo ? "演示数据 · 不代表应用验证" : "本轮测试"),
+        h("h1", {}, sceneText(run))),
+        spacer(), h("button", { type: "button", disabled: pending || sending, onclick: () => showRecipe(null, run) }, "修改场景"), restart),
       h("div", { class: `round-state ${verdict ? verdict.matched ? "run-pass" : "bad-text" : ""}` },
         h("h2", {}, verdict?.matched ? `✓ ${title}` : title),
-        h("span", {}, `${actual.length} / ${expected.length} 次请求`)),
-      h("div", { class: "run-grid" },
-        h("div", {}, h("h3", {}, "预期"), h("strong", { class: "mono" }, expected.join(" → "))),
-        h("div", {}, h("h3", {}, "实际"), h("strong", { class: "mono" }, actual.join(" → ") || (demo ? "等待模拟订单请求" : "等待应用发送请求"))),
-      ),
-      h("ol", { class: "round-steps" }, expected.map((status, i) => {
-        const seen = actual[i];
-        const state = seen == null ? "待发送" : seen === status ? "✓ 符合" : `${seen} · 不符`;
-        return h("li", { class: seen == null ? "muted" : seen === status ? "run-pass" : "bad-text" },
-          h("span", {}, `第 ${i + 1} 次`), h("strong", {}, status), h("span", {}, state));
-      })),
+        h("span", {}, expected ? `${actual.length} / ${expected.length} 次请求` : `${actual.length} 次请求`)),
+      expected ? h("div", { class: "run-grid" },
+        h("div", {}, h("h3", {}, "预期"), h("strong", { class: "mono" }, expected.map(resultLabel).join(" → "))),
+        h("div", {}, h("h3", {}, "实际"), h("strong", { class: "mono" }, actual.map(resultLabel).join(" → ") || (demo ? "等待模拟订单请求" : "等待应用发送请求"))),
+      ) : null,
+      h("ol", { class: "round-steps" }, steps),
       verdict?.matched ? null : other
         ? h("p", { class: "next-request bad-text" }, `本轮请求被规则 ${other.rule || "?"} 处理 `,
           h("a", { href: `#/rules?set=${enc(run.set)}` }, "调整规则"))
-        : h("p", { class: "next-request" }, next),
+        : h("p", { class: "next-request" }, expected ? next : `${next}。按时间或随机注入，不能逐次预测，所以不做检查。`),
       h("div", { class: "bar run-actions" },
         run.since ? h("span", { class: "muted" }, `本轮开始 ${new Date(run.since).toLocaleTimeString()}`) :
-          h("a", { href: "#/profiles" }, "打开连接设置"),
+          h("a", { href: "#/profiles" }, "打开代理页"),
         spacer(), demo && run.since && !verdict?.matched ? sendButton() : null,
         verdict?.matched ? null : check),
-      h("details", { class: "run-advanced" }, h("summary", {}, "高级"),
-        h("div", { class: "bar" }, h("a", { href: `#/rules?set=${enc(run.set)}` }, "规则编辑器 / YAML"),
-          run.since ? h("a", { href: "#/verify?run=1" }, "高级验收与 CLI") : null,
+      h("details", { class: "run-advanced" }, h("summary", {}, "更多"),
+        h("div", { class: "bar" }, h("a", { href: `#/rules?set=${enc(run.set)}` }, "在规则页编辑"),
+          run.since && expected ? h("a", { href: "#/verify?run=1" }, "自定义检查与命令行") : null,
           demo ? null : demoButton())),
     );
   }
@@ -2027,6 +2114,7 @@ function noProfiles(main) {
 async function verifyPage(main, life) {
   const profile = life.profile?.name;
   const runContext = profile && life.query.has("run") ? currentRun(profile) : null;
+  const runPlan = runContext ? expectedOf(runContext) : null;
   main.append(h("header", { class: "bar" }, h("h1", {}, "验收")));
   if (!profile) return noProfiles(main);
   const field = (name, label, props = {}) => h("label", { class: "field" }, h("span", {}, label), h("input", { name, ...props }));
@@ -2035,14 +2123,14 @@ async function verifyPage(main, life) {
     "form",
     { class: "panel verify", onsubmit: run },
     h("div", { class: "field" }, h("span", {}, "配置"), h("strong", {}, profile)),
-    field("count", "次数", { type: "number", min: 0, value: runContext ? runContext.times + 1 : "" }),
-    field("statuses", "状态序列", { placeholder: "503,503,200", value: runContext ? [...Array(runContext.times).fill(runContext.status), runContext.recovered].join(",") : "" }),
+    field("count", "次数", { type: "number", min: 0, value: runPlan ? runPlan.length : "" }),
+    field("statuses", "状态序列", { placeholder: "503,503,200", value: runPlan ? runPlan.map((item) => item.expect).join(",") : "" }),
     field("min_interval", "最小间隔（秒）", { type: "number", min: 0, step: "any" }),
     field("since", "起点", { placeholder: "2026-12-12T03:00Z", value: runContext?.since || "" }),
-    field("rule", "规则"),
+    field("rule", "规则", { value: runContext?.prefix ? runContext.rule : "" }),
     field("scope", "scope", { placeholder: "global" }),
     field("method", "方法", { value: runContext?.method || "" }),
-    field("path", "路径", { placeholder: "/orders", value: runContext?.path || "" }),
+    field("path", "路径", { placeholder: "/orders", value: runContext && !runContext.prefix ? runContext.path : "" }),
     h("div", { class: "bar" }, spacer(), h("button", { class: "primary", type: "submit" }, "验收")),
   );
   main.append(form, result);

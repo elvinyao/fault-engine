@@ -12,7 +12,14 @@ import {
   parseValue,
   pathKey,
   resultOf,
-  retrySentence,
+  sceneOf,
+  sceneRule,
+  sceneText,
+  expectedOf,
+  nextOf,
+  upgradeRun,
+  resultLabel,
+  MODES,
   shortTime,
   statusList,
   stepTitle,
@@ -114,14 +121,16 @@ test("overlap finds how much of a stream the tail already shows", () => {
   assert.equal(overlap(["x", "x"], ["x", "y"]), 1);
 });
 
-test("retrySentence reads back only a rule the request page's sentence can say in full", () => {
+test("sceneOf reads back only a rule the request page's sentence can say in full", () => {
   const rule = {
     id: "retry-1", match: { methods: ["GET"], path_regex: "/v1/x\\.2" },
     sequence: [{ action: "respond", status: 503, repeat: 2 }], after_sequence: "passthrough",
   };
-  assert.deepEqual(retrySentence(rule), { method: "GET", path: "/v1/x.2", times: 2, status: 503 });
-  assert.deepEqual(retrySentence({ ...rule, enabled: true, after_sequence: undefined }), { method: "GET", path: "/v1/x.2", times: 2, status: 503 });
-  assert.equal(retrySentence({ ...rule, sequence: [{ action: "respond", status: 503 }] }).times, 1);
+  const first = { method: "GET", path: "/v1/x.2", prefix: false, mode: "first", n: 2, steps: [{ fault: "status", value: 503, times: 2 }] };
+  assert.deepEqual(sceneOf(rule), first);
+  assert.deepEqual(sceneOf({ ...rule, enabled: true, after_sequence: undefined }), first);
+  assert.equal(sceneOf({ ...rule, sequence: [{ action: "respond", status: 503 }] }).steps[0].times, 1);
+  assert.deepEqual(sceneOf({ ...rule, sequence: [...rule.sequence, { action: "timeout", seconds: 10 }] }).steps[1], { fault: "timeout", value: 10, times: 1 });
   for (const refined of [
     { ...rule, scope: "header:X-Run" },
     { ...rule, trigger: { start_at: 2 } },
@@ -131,12 +140,55 @@ test("retrySentence reads back only a rule the request page's sentence can say i
     { ...rule, match: [rule.match] },
     { ...rule, match: { ...rule.match, path_regex: "/v1/orders/\\d+" } },
     { ...rule, match: { ...rule.match, methods: ["GET", "POST"] } },
-    { ...rule, sequence: [...rule.sequence, { action: "timeout", seconds: 10 }] },
     { ...rule, sequence: [{ ...rule.sequence[0], headers: { "Retry-After": "1" } }] },
     { ...rule, sequence: [{ use: "action/503-retry-after" }] },
+    { ...rule, sequence: [{ actions: [{ action: "delay_before", seconds: 1 }, { action: "respond", status: 503 }] }] },
+    { ...rule, sequence: Array(4).fill(rule.sequence[0]) },
+    { ...rule, trigger: { start_at: 2, every_nth: 3 }, after_sequence: "repeat_last", sequence: [{ action: "timeout", seconds: 1 }] },
+    { ...rule, trigger: { every_nth: 3 }, after_sequence: "repeat_last" },
     undefined,
     "retry-1",
   ]) {
-    assert.equal(retrySentence(refined), null, JSON.stringify(refined));
+    assert.equal(sceneOf(refined), null, JSON.stringify(refined));
   }
+});
+
+test("sceneRule and sceneOf round-trip every mode and fault", () => {
+  const base = { method: "POST", path: "/v1/orders", prefix: false, recovered: 200 };
+  const values = { status: 429, timeout: 5, disconnect: null, delay: 2, slow_body: 512, truncate: null, malform: "empty", redirect: null };
+  for (const [fault, value] of Object.entries(values)) {
+    for (const mode of Object.keys(MODES)) {
+      const n = mode === "first" ? 2 : mode === "random" ? 25 : 3;
+      const scene = { ...base, prefix: mode === "every", mode, n, steps: [{ fault, value, times: mode === "first" ? 2 : 1 }] };
+      const back = sceneOf({ id: "x", ...sceneRule(scene) });
+      const { recovered, ...said } = scene;
+      assert.deepEqual(back, mode === "always" ? (({ n: _, ...rest }) => rest)(said) : said, `${fault} ${mode}`);
+    }
+  }
+  assert.deepEqual(sceneRule({ ...base, prefix: true, mode: "window", n: 30, steps: [{ fault: "timeout", value: 10, times: 1 }] }), {
+    match: { methods: ["POST"], path_regex: "/v1/orders.*" },
+    trigger: { window: { fail_for: 30 } }, sequence: [{ action: "timeout", seconds: 10 }], after_sequence: "repeat_last",
+  });
+});
+
+test("expectedOf, nextOf and sceneText say a scene in words", () => {
+  const scene = {
+    method: "GET", path: "/a", prefix: false, mode: "first", n: 2, recovered: 200,
+    steps: [{ fault: "status", value: 503, times: 2 }, { fault: "timeout", value: 10, times: 1 }, { fault: "delay", value: 3, times: 1 }],
+  };
+  assert.deepEqual(expectedOf(scene).map((x) => x.expect), [503, 503, "timeout", 200, 200]);
+  assert.equal(sceneText(scene), "GET /a：前 2 次返回 503，然后 1 次挂起 10 秒后超时，然后 1 次先等 3 秒再转发，之后放行");
+  assert.equal(nextOf(scene, 2), "挂起 10 秒后超时");
+  assert.equal(nextOf(scene, 4), "放行");
+  const every = { ...scene, mode: "every", n: 3, steps: [{ fault: "disconnect", value: null, times: 1 }] };
+  assert.deepEqual(expectedOf(every).map((x) => x.expect), [200, 200, "reset"]);
+  assert.equal(nextOf(every, 2), "断开连接");
+  assert.equal(nextOf(every, 1), "放行");
+  const from = { ...every, mode: "from" };
+  assert.deepEqual(expectedOf(from).map((x) => x.expect), [200, 200, "reset", "reset"]);
+  assert.equal(expectedOf({ ...every, mode: "window" }), null);
+  assert.equal(expectedOf({ ...every, mode: "random", n: 25 }), null);
+  assert.equal(resultLabel("timeout"), "超时");
+  assert.equal(resultLabel(503), "503");
+  assert.deepEqual(upgradeRun({ times: 2, status: 503, path: "/a" }), { path: "/a", prefix: false, mode: "first", n: 2, steps: [{ fault: "status", value: 503, times: 2 }] });
 });

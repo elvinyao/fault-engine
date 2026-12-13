@@ -766,8 +766,9 @@ test("requests: create a retry scene and verify all matching statuses in this ro
     const form = main().querySelector("form.recipe");
     assert.equal(form.querySelector('input[name="path"]').value, "/v1/x.2");
     assert.equal(form.querySelector('input[name="method"]').value, "POST");
-    change(form.querySelector('input[name="times"]'), "1");
-    change(form.querySelector('input[name="status"]'), "429");
+    assert.equal(form.querySelector('select[name="set"]'), null, "one rule list: no list to pick");
+    change(form.querySelector('input[name="n"]'), "1");
+    change(form.querySelector('input[name="value-0"]'), "429");
     form.dispatchEvent(new Event("submit"));
     await settle();
     const rules = env.calls.findLast((c) => c.method === "PUT").body.data.rules;
@@ -776,7 +777,8 @@ test("requests: create a retry scene and verify all matching statuses in this ro
       id: "retry-1", match: { methods: ["POST"], path_regex: "/v1/x\\.2" },
       sequence: [{ action: "respond", status: 429, repeat: 1 }], after_sequence: "passthrough",
     });
-    assert.match(main().querySelector(".next-request").textContent, /下一次请求将返回 429/);
+    assert.match(main().querySelector(".next-request").textContent, /下一次请求：返回 429/);
+    assert.match(main().querySelector(".run-summary h1").textContent, /POST \/v1\/x\.2：前 1 次返回 429，之后放行/);
     const [events] = FakeEventSource.open("/api/events");
     const entry = (id, more) => JSON.stringify({ ...old, id, ts: new Date().toISOString(), ...more });
     events.emit("request", entry("one", { rule: "retry-1", status: 429 }));
@@ -786,7 +788,7 @@ test("requests: create a retry scene and verify all matching statuses in this ro
     assert.equal(all("table.requests tbody tr").length, 2);
     assert.match(main().querySelector(".run-grid").textContent, /预期429 → 200实际429 → 200/);
     assert.equal(all(".round-steps .run-pass").length, 2);
-    byText("button", "验收本轮").click();
+    byText("button", "检查本轮").click();
     await settle();
     const payload = env.calls.findLast((c) => c.url === "/api/verify").body;
     assert.deepEqual(payload, { profile: "a", path: "/v1/x.2", method: "POST", since: payload.since, count: 2, statuses: "429,200" });
@@ -796,12 +798,69 @@ test("requests: create a retry scene and verify all matching statuses in this ro
       assert.equal(main().querySelector(`input[name="${name}"]`).value, value);
     }
     await open("#/requests");
-    byText("button", "重测").click();
+    byText("button", "重新开始本轮").click();
     await settle();
     assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, { rule: "retry-1" }, "every scope of the scene's rule");
     assert.equal(all("table.requests tbody tr").length, 0);
   } finally {
     recentEntries = [ENTRY];
+  }
+});
+
+test("requests: a scene sentence says other faults, extra steps, every nth and a path prefix", async () => {
+  try {
+    await sceneFromFixture();
+    byText("button", "修改场景").click();
+    let form = main().querySelector("form.recipe");
+    change(form.querySelector('input[name="n"]'), "1");
+    byText("button", "+ 再加一步").click();
+    form = main().querySelector("form.recipe");
+    assert.equal(form.querySelector('select[name="fault-1"]').value, "timeout");
+    change(form.querySelector('input[name="value-1"]'), "5");
+    change(form.querySelector('input[name="times-1"]'), "2");
+    byText("button", "+ 再加一步").click();
+    change(main().querySelector('select[name="fault-2"]'), "disconnect");
+    assert.equal(byText("button", "+ 再加一步"), undefined, "three steps at most");
+    main().querySelector("form.recipe").dispatchEvent(new Event("submit"));
+    await settle();
+    let saved = env.calls.findLast((c) => c.method === "PUT").body.data.rules[0];
+    assert.deepEqual(saved.sequence, [
+      { action: "respond", status: 503, repeat: 1 },
+      { action: "timeout", seconds: 5, repeat: 2 },
+      { action: "disconnect", mode: "reset", repeat: 1 },
+    ]);
+    assert.match(main().querySelector(".run-grid").textContent, /预期503 → 超时 → 超时 → 断开 → 200/);
+
+    byText("button", "修改场景").click();
+    form = main().querySelector("form.recipe");
+    change(form.querySelector('select[name="mode"]'), "every");
+    form = main().querySelector("form.recipe");
+    assert.equal(form.querySelector('select[name="fault-1"]'), null, "one fault for every nth");
+    change(form.querySelector('input[name="n"]'), "3");
+    change(form.querySelector('select[name="fault-0"]'), "timeout");
+    form.querySelector('input[name="prefix"]').checked = true;
+    form.dispatchEvent(new Event("submit"));
+    await settle();
+    saved = env.calls.findLast((c) => c.method === "PUT").body.data.rules[0];
+    assert.deepEqual(saved, {
+      id: "retry-1", match: { methods: ["POST"], path_regex: "/fail.*" },
+      trigger: { every_nth: 3 }, sequence: [{ action: "timeout", seconds: 30 }], after_sequence: "repeat_last",
+    });
+    assert.match(main().querySelector(".run-summary h1").textContent, /POST \/fail 及子路径：每 3 次有一次挂起 30 秒后超时/);
+    byText("button", "检查本轮").click();
+    await settle();
+    const payload = env.calls.findLast((c) => c.url === "/api/verify").body;
+    assert.deepEqual(payload, { profile: "a", rule: "retry-1", method: "POST", since: payload.since, count: 3, statuses: "200,200,timeout" });
+
+    byText("button", "修改场景").click();
+    form = main().querySelector("form.recipe");
+    change(form.querySelector('select[name="mode"]'), "random");
+    main().querySelector("form.recipe").dispatchEvent(new Event("submit"));
+    await settle();
+    assert.equal(byText("button", "检查本轮"), undefined);
+    assert.match(main().querySelector(".next-request").textContent, /不做检查/);
+  } finally {
+    rulesetData = RULESET;
   }
 });
 
@@ -838,16 +897,16 @@ test("requests: changing a scene never rewrites a rule refined in the advanced e
     };
     rulesetData = { version: 2, rules: [refined] };
     await open("#/requests");
-    assert.match(main().querySelector(".next-request").textContent, /高级编辑器/);
+    assert.match(main().querySelector(".next-request").textContent, /规则页细化/);
     const puts = env.calls.filter((c) => c.method === "PUT").length;
     byText("button", "修改场景").click();
     const form = main().querySelector("form.recipe");
-    change(form.querySelector('input[name="times"]'), "3");
+    change(form.querySelector('input[name="n"]'), "3");
     form.dispatchEvent(new Event("submit"));
     await settle();
     assert.equal(env.calls.filter((c) => c.method === "PUT").length, puts, "the refined rule is not saved over");
-    assert.match(notice(), /高级/);
-    byText("button", "重测").click();
+    assert.match(notice(), /规则页/);
+    byText("button", "重新开始本轮").click();
     await settle();
     assert.deepEqual(env.calls.findLast((c) => c.url === "/api/profiles/a/reset").body, { rule: "retry-1" });
   } finally {
@@ -863,8 +922,8 @@ test("requests: a scene follows sentence-sized edits made in the advanced editor
     assert.match(main().querySelector(".run-grid").textContent, /预期500 → 500 → 500 → 200/);
     byText("button", "修改场景").click();
     const form = main().querySelector("form.recipe");
-    assert.equal(String(form.querySelector('input[name="times"]').value), "3");
-    change(form.querySelector('input[name="status"]'), "502");
+    assert.equal(String(form.querySelector('input[name="n"]').value), "3");
+    change(form.querySelector('input[name="value-0"]'), "502");
     form.dispatchEvent(new Event("submit"));
     await settle();
     const saved = env.calls.findLast((c) => c.method === "PUT").body.data.rules;
@@ -881,7 +940,7 @@ test("requests: a round starts when the proxy reset the counters, not on the bro
   try {
     await sceneFromFixture();
     assert.match(main().querySelector(".run-actions").textContent, new RegExp(`本轮开始 ${new Date(at).toLocaleTimeString()}`));
-    byText("button", "验收本轮").click();
+    byText("button", "检查本轮").click();
     await settle();
     assert.equal(env.calls.findLast((c) => c.url === "/api/verify").body.since, at);
   } finally {
@@ -948,7 +1007,7 @@ test("demo: sends only the fixed synthetic request and reuses its demo rule", as
     const form = main().querySelector("form.recipe");
     assert.equal(form.querySelector('input[name="path"]').value, path);
     assert.equal(form.querySelector('input[name="path"]').getAttribute("readonly"), "");
-    assert.equal(form.querySelectorAll("select option").length, 1);
+    assert.equal(form.querySelector('select[name="set"]'), null, "the demo writes only its own rule list");
     form.dispatchEvent(new Event("submit"));
     await settle();
     assert.equal(env.calls.findLast((c) => c.method === "PUT").body.data.rules.length, 1);
