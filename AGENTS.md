@@ -28,7 +28,7 @@ The runner uses `python:3.12-bookworm` and mounts the repository at `/workspace`
 
 ## Coding Style & Naming Conventions
 
-Use Python 3.12, four-space indentation, type annotations, and Ruff's 100-character line limit. Use `snake_case` for modules/functions and `PascalCase` for classes. Keep the engine synchronous on the mitmproxy event loop; network awaits happen after a decision. UI pages are plain JavaScript with no build step; avoid unnecessary secondary labels or descriptions in the UI (spec §8 allows brief guidance only on the requests and profiles pages).
+Use Python 3.12, four-space indentation, type annotations, and Ruff's 100-character line limit. Use `snake_case` for modules/functions and `PascalCase` for classes. Keep the engine synchronous on the mitmproxy event loop; network awaits happen after a decision. UI pages are plain JavaScript with no build step; avoid unnecessary secondary descriptions in the UI (spec §8 allows brief guidance only on the requests and proxies pages), but give every field a short Chinese label, and use only the words in the spec's §8.1 glossary (no YAML key names outside the YAML view).
 
 ## Testing Guidelines
 
