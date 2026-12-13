@@ -194,7 +194,7 @@ test("navigation prioritizes requests and configuration and keeps advanced pages
   assert.deepEqual(links.map((a) => a.textContent), ["请求", "代理", "规则", "预设", "日志"]);
   await open("#/rules");
   assert.equal(env.byId.nav.querySelector("a.active").textContent, "规则");
-  assert.equal(env.byId.nav.querySelector("details").open, true);
+  assert.ok(env.byId.nav.querySelector(".nav-sep"), "the advanced pages follow a rule, with no heading");
 });
 
 test("profiles: a row per profile, connection, details, save, stop and a failed start", async () => {
@@ -238,7 +238,9 @@ test("profiles: new proxy offers three ways to connect, with a default name", as
   byText("button", "新建代理").click();
   await settle();
   const form = main().querySelector("form.create");
-  assert.deepEqual(all("form.create .kinds button").map((b) => b.textContent), ["改 Base URL（反向代理）", "设置 HTTP 代理（正向代理）", "只记录不注入"]);
+  const kinds = all("form.create .kinds button");
+  assert.deepEqual(kinds.map((b) => b.querySelector("span").textContent), ["改 Base URL（反向代理）", "设置 HTTP 代理（正向代理）", "只记录不注入"]);
+  assert.deepEqual(kinds.map((b) => b.getAttribute("aria-checked")), ["true", "false", "false"]);
   const name = form.querySelector('input[aria-label="代理名称"]');
   for (const origin of ["", "https://api.example.com", "https://real.test/path"]) {
     const start = env.calls.length;
@@ -257,7 +259,7 @@ test("profiles: new proxy offers three ways to connect, with a default name", as
 
   byText("button", "新建代理").click();
   await settle();
-  byText("form.create button", "设置 HTTP 代理（正向代理）").click();
+  all("form.create .kinds button").find((b) => b.dataset.kind === "forward").click();
   assert.ok(main().querySelector("form.create textarea").closest("label").hidden, "a forward proxy needs no address");
   main().querySelector("form.create").dispatchEvent(new Event("submit"));
   await settle();
@@ -726,7 +728,7 @@ test("requests: the table says what was injected and names a missing response", 
   try {
     await open("#/requests");
     const rows = all("table.requests tbody tr").filter((r) => !r.classList.contains("details"));
-    assert.deepEqual(all("table.requests th").map((th) => th.textContent), ["时间", "方法", "请求路径", "注入", "状态", "耗时", "操作"]);
+    assert.deepEqual(all("table.requests th").map((th) => th.textContent), ["时间", "方法", "请求路径", "注入", "状态", "耗时", ""]);
     assert.deepEqual(rows.map((r) => r.querySelector("td.injected").textContent), ["返回 503 · 第 1 次", "放行", "超时 · 第 1 次"]);
     assert.deepEqual(rows.map((r) => r.querySelector("td.status").textContent), ["503", "200", "无响应"]);
     assert.equal(rows[2].querySelector("td.status").getAttribute("title"), "超时");
@@ -836,7 +838,8 @@ test("requests: create a retry scene and verify all matching statuses in this ro
     events.emit("request", entry("two", { rule: null, status: 200 }));
     await batch();
     assert.equal(all("table.requests tbody tr").length, 2);
-    assert.match(main().querySelector(".run-grid").textContent, /预期429 → 200实际429 → 200/);
+    assert.deepEqual(all(".round-steps li strong").map((s) => s.textContent), ["返回 429", "放行"]);
+    assert.deepEqual(all(".round-steps li .state").map((s) => s.textContent), ["✓", "✓"]);
     assert.equal(all(".round-steps .run-pass").length, 2);
     byText("button", "检查本轮").click();
     await settle();
@@ -884,7 +887,7 @@ test("requests: a scene sentence says other faults, extra steps, every nth and a
       { action: "timeout", seconds: 5, repeat: 2 },
       { action: "disconnect", mode: "reset", repeat: 1 },
     ]);
-    assert.match(main().querySelector(".run-grid").textContent, /预期503 → 超时 → 超时 → 断开 → 200/);
+    assert.deepEqual(all(".round-steps li strong").map((s) => s.textContent), ["返回 503", "挂起 5 秒后超时", "挂起 5 秒后超时", "断开连接", "放行"]);
 
     byText("button", "修改场景").click();
     form = main().querySelector("form.recipe");
@@ -974,7 +977,7 @@ test("requests: a scene follows sentence-sized edits made in the advanced editor
     await sceneFromFixture();
     rulesetData = { version: 2, rules: [{ ...RETRY, sequence: [{ action: "respond", status: 500, repeat: 3 }] }] };
     await open("#/requests");
-    assert.match(main().querySelector(".run-grid").textContent, /预期500 → 500 → 500 → 200/);
+    assert.deepEqual(all(".round-steps li strong").map((s) => s.textContent), ["返回 500", "返回 500", "返回 500", "放行"]);
     byText("button", "修改场景").click();
     const form = main().querySelector("form.recipe");
     assert.equal(String(form.querySelector('input[name="n"]').value), "3");
@@ -1066,8 +1069,9 @@ test("demo: sends only the fixed synthetic request and reuses its demo rule", as
     form.dispatchEvent(new Event("submit"));
     await settle();
     assert.equal(env.calls.findLast((c) => c.method === "PUT").body.data.rules.length, 1);
-    assert.match(main().querySelector(".run-summary").textContent, /演示数据 · 不代表应用验证/);
-    assert.match(main().querySelector(".run-summary").textContent, /等待模拟订单请求/);
+    assert.equal(main().querySelector(".run-summary h1 .pill").textContent, "演示");
+    assert.ok(all(".round-steps li").every((li) => li.classList.contains("pending")), "nothing sent yet");
+
     change(env.byId.workspace.querySelector("select"), "a");
     await settle();
   } finally {

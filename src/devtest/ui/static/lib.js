@@ -560,9 +560,9 @@ export function hitText(hit) {
 // ---------------------------------------------------------------- 新建代理 (spec decision 20)
 
 export const NEW_PROXY_KINDS = [
-  { kind: "reverse", label: t("改 Base URL（反向代理）"), hint: t("把应用的 Base URL 换成代理的地址，代理再转给真实服务。") },
-  { kind: "forward", label: t("设置 HTTP 代理（正向代理）"), hint: t("不改 Base URL，在应用或系统里把 HTTP 代理设成它。访问 HTTPS 时要装 CA 证书，创建后会说明。") },
-  { kind: "record", label: t("只记录不注入"), hint: t("只看应用发了什么，不改任何响应。") },
+  { kind: "reverse", label: t("改 Base URL（反向代理）") },
+  { kind: "forward", label: t("设置 HTTP 代理（正向代理）") },
+  { kind: "record", label: t("只记录不注入") },
 ];
 
 const MAX_ORIGINS = { reverse: 2, record: 1 };

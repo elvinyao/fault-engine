@@ -56,11 +56,11 @@ before(async () => {
 test("with no choice stored the pages are in Japanese", async () => {
   assert.equal(globalThis.document.documentElement.lang, "ja");
   assert.deepEqual(env.byId.nav.querySelectorAll("a").map((a) => a.textContent), ["リクエスト", "プロキシ", "ルール", "プリセット", "ログ"]);
-  assert.equal(env.byId.nav.querySelector("summary").textContent, "詳細");
+  assert.ok(env.byId.nav.querySelector(".nav-sep"), "the advanced pages follow a rule, with no heading");
   const picker = env.byId.workspace.querySelector("select.language");
   assert.equal(picker.value, "ja");
   assert.deepEqual(picker.options.map((o) => o.textContent), ["日本語", "English", "中文"]);
-  assert.match(env.byId.workspace.textContent, /現在のプロキシ/);
+  assert.equal(env.byId.workspace.querySelector("label.workspace-picker select").getAttribute("aria-label"), "現在のプロキシ");
 });
 
 test("the server's messages are shown in Japanese", async () => {
@@ -70,9 +70,10 @@ test("the server's messages are shown in Japanese", async () => {
 
 test("requests: an example fills the sentence, saves its rule and says what to expect", async () => {
   await open("#/requests");
-  const panel = main().querySelector("details.examples");
-  assert.ok(panel.hasAttribute("open"), "open while no round runs");
-  assert.match(panel.querySelector("summary").textContent, /例/);
+  const panel = main().querySelector("section.examples");
+  assert.ok(!main().querySelector("section.intro").hidden, "shown while no round runs");
+  assert.match(panel.querySelector("h2").textContent, /例/);
+  assert.equal(main().querySelectorAll("section.intro p").length, 0, "the layout explains; no guide paragraphs");
   const cards = panel.querySelectorAll("article.example");
   assert.deepEqual(cards.map((c) => c.getAttribute("data-example")), ["retry", "slow", "timeout"]);
   assert.equal(
@@ -80,7 +81,7 @@ test("requests: an example fills the sentence, saves its rule and says what to e
     'for i in 1 2 3; do curl -sS -o /dev/null -w "%{http_code}\\n" http://127.0.0.1:18001/get; done',
   );
   assert.match(cards[0].textContent, /1・2 回目：503/);
-  cards[0].querySelector("button.primary").click();
+  cards[0].querySelector(".bar button").click();
   const form = main().querySelector("form.recipe");
   assert.equal(form.querySelector('input[name="path"]').value, "/get");
   assert.equal(form.querySelector('input[name="method"]').value, "GET");
@@ -94,7 +95,8 @@ test("requests: an example fills the sentence, saves its rule and says what to e
   assert.match(main().querySelector(".run-summary h1").textContent, /GET \/get：最初の 2 回は503 を返す、その後は通過/);
   assert.match(main().querySelector(".next-request").textContent, /次のリクエスト：503 を返す/);
 
-  cards[2].querySelector("button.primary").click();
+  cards[2].querySelector(".bar button").click();
+
   const timeout = main().querySelector("form.recipe");
   assert.equal(timeout.querySelector('select[name="fault-0"]').value, "timeout");
   assert.equal(timeout.querySelector('input[name="value-0"]').value, 5);
