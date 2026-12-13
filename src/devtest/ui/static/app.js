@@ -424,17 +424,20 @@ async function profilesPage(main, life) {
         h("h3", {}, forward ? "正向代理 · 客户端代理地址" : "反向代理 · 客户端 Base URL"),
         h("div", { class: "bar" }, h("code", {}, endpoint), copyButton(() => endpoint)),
         forward
-          ? h("p", { class: "muted" }, "HTTP 可直接使用。测试 HTTPS 时，先下载 CA 证书并在系统或浏览器中信任；下方 curl 仅为这一次调用信任它。")
+          ? h("p", { class: "muted" }, "HTTP 可直接使用。测试 HTTPS 时，先下载 CA 证书（",
+            h("a", { href: "/ca.pem", download: "devtest-ca.pem" }, ".pem"), "，Windows 用 ",
+            h("a", { href: "/ca.cer", download: "devtest-ca.cer" }, ".cer"),
+            "）并在系统或浏览器中信任；下方 curl 只在这一次调用里信任它。")
           : h("p", { class: "muted" }, `转发到 ${mode.reverse}；客户端无需安装证书。`),
         h("div", { class: "command" }, h("code", {}, command), copyButton(() => command)),
       ));
     }
     out.push(h("div", { class: "bar" },
-      p.rulesets.map((set) => h("button", { type: "button", onclick: () => go("rules", { set }) }, `编辑规则：${set}`)),
-      h("a", { href: "#/requests" }, "打开请求和重试测试"),
+      p.rulesets.map((set) => h("button", { type: "button", onclick: () => go("rules", { set }) }, p.rulesets.length === 1 ? "规则" : `规则：${set}`)),
+      h("a", { href: "#/requests" }, "去请求页"),
     ));
     if (isOpen && p.command) out.push(h("details", {},
-      h("summary", {}, "容器内部启动命令"),
+      h("summary", {}, "容器内的启动命令"),
       h("div", { class: "command" }, h("code", {}, p.command), copyButton(() => p.command)),
     ));
     return out;

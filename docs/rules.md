@@ -119,7 +119,7 @@ sequence:
 - `action/`：一个或多个步骤。
 - `combo/`：整条规则的 `scope`、`trigger`、`sequence`、`after_sequence`，用在规则上：`- {id: x, match: {path: /a}, use: combo/fail-twice-then-ok}`。
 
-自带的片段（「片段库」页可以看内容，复制成自己的再改）：
+自带的片段（界面上叫「预设」，在「预设」页可以看内容，复制成自己的再改）：
 
 - 匹配：`any`、`json-api`、`writes`、`has-test-id`
 - 动作：`400-bad-request`、`401-unauthorized`、`403-forbidden`、`404-not-found`、`409-conflict`、`422-validation`、`429-retry-after`、`500-internal`、`502-bad-gateway`、`503-retry-after`、`504-gateway-timeout`、`hang-30s`、`slow-3s`、`slow-body-1kbps`、`truncate-half`、`invalid-json`、`empty-body`、`html-instead-of-json`、`drop-field`、`redirect-loop`、`disconnect`
