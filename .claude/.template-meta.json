@@ -12,7 +12,7 @@
     ".claude/tools/run_with_env.py",
     ".claude/settings.json (adapted allow rules)",
     ".claude/agent-permissions.json (adapted paths; post_edit_verify disabled)",
-    ".claude/secrets-policy.json (admin + proxy groups)",
+    ".claude/secrets-policy.json (proxy group; the v1 admin group was removed with v1)",
     "docs/adr, docs/architecture templates, docs/playbooks/test-case-design.md, docs/test-specs templates, docs/sessions",
     "tests/hooks/test_claude_hooks.py (adapted to this layout)"
   ],

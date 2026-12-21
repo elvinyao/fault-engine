@@ -16,7 +16,7 @@ Never mix a `refactor:` with a `feat:`/`fix:` in one slice.
 ## Mandatory Human Escalation Triggers (`ESCALATE`)
 AI agents MUST NOT self-approve and MUST escalate to a human in `PLAN.md` whenever ANY of the following occurs:
 1. Any `feat:` or `fix:` PR, or a discovered legacy bug fix.
-2. Any change to admin security: token handling (`admin.token_env`), the Host/Origin guard or `admin.allowed_hosts` defaults, or loopback-only host port publishing in `.agent/run.sh`.
+2. Any change to UI security: the UI's Host/Origin guard (`LOCAL_HOSTS`, `--allow-host`), binding the UI or proxy ports beyond loopback, or loopback-only host port publishing in `.agent/run.sh`.
 3. Weakening, skipping or deleting an existing test, including real TCP reset (`ECONNRESET`, errno 104) and backend-call assertions.
 4. Creating or modifying an ADR (`docs/adr/`), or changing `.importlinter` contracts to relax a boundary.
 5. Changing the pinned `mitmproxy` version or `src/devtest/mitm_compat.py`.

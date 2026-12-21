@@ -33,7 +33,7 @@ Run every test, lint, type, build and smoke command through `bash .agent/run.sh`
 ## Work Modes (Load the Matching Skill Before Starting)
 
 1. **Behavior Regression & Real-Socket Verification** (this repository's core safety net)
-   - Use real sockets and real backends (`tests/conftest.py` fixtures), not mocks of internal helpers.
+   - Use real sockets, real `mitmdump` processes (`running()` and the `upstream` fixture in `tests/test_v2_proxy.py`; `tests/test_v2_ui.py` imports them), not mocks of internal helpers.
    - Preserve real TCP reset assertions (`ECONNRESET`, errno 104) and backend-call checks; never replace them with weaker status-only checks.
    - For a bug fix, write the failing regression test FIRST and paste the red output, then hand off to `dev`; paste the green output after the fix.
    - Mutation self-check for new suites: temporarily break the behavior under test, confirm RED, revert to GREEN, and paste both outputs.

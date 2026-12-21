@@ -3,7 +3,7 @@ name: dev
 description: >
   Senior Implementation Engineer. Use to execute approved implementation or refactoring slices:
   behavior-preserving refactors (refactor:), feature implementation (feat:), or fixing bugs reproduced
-  by a failing qa regression test (fix:), including the matching usage docs and scenario examples.
+  by a failing qa regression test (fix:), including the matching usage docs (docs/usage.md, docs/rules.md).
 tools:
   - Read
   - Grep

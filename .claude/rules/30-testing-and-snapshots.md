@@ -8,8 +8,8 @@ paths:
 
 # Testing & Verification Rules
 
-- **Real Behavior Over Mocks**: This is a network tool. Verify through real sockets, the real Runtime (`tests/conftest.py` `proxy`/`upstream` fixtures) and real backends. Mock only at external boundaries, never internal helpers.
-- **Preserve Hard Assertions**: Keep real TCP reset assertions (`ECONNRESET`, errno 104) and backend-call checks (`upstream` call lists). Never replace them with status-only or timing-only checks.
+- **Real Behavior Over Mocks**: This is a network tool. Verify through real sockets, real `mitmdump` processes (`running()` and the `upstream` fixture in `tests/test_v2_proxy.py`; `tests/test_v2_ui.py` imports them) and real backends. Mock only at external boundaries, never internal helpers.
+- **Preserve Hard Assertions**: Keep real TCP reset assertions (`ECONNRESET`, errno 104) and backend-call checks (`upstream.calls`). Never replace them with status-only or timing-only checks.
 - **Never Weaken Assertions**: Never loosen, skip, xfail or delete a test just to make a change pass. Doing so requires `ESCALATE`.
 - **Regression First for Fixes**: A `fix:` starts with a failing test; paste the red output, then the green output after the fix.
 - **Mutation Self-Check for New Suites**: Temporarily break the behavior under test, confirm RED, revert to GREEN, paste both.

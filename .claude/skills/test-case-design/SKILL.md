@@ -13,10 +13,11 @@ Target: `$ARGUMENTS`
 
 Read `${CLAUDE_SKILL_DIR}/references/ut-it-checklists.md` and `docs/test-specs/unit-test-spec.template.md` / `docs/test-specs/integration-test-spec.template.md` before writing outputs.
 
-## Project Test Conventions (Fault Engine)
+## Project Test Conventions (mitmdump-devtest)
 - Tests live in flat `tests/test_<area>.py` files with `test_<behavior>` functions (see `AGENTS.md`); place new specs' tests there rather than `tests/unit/` / `tests/integration/` subdirectories.
-- Suites run fully offline against local listeners: use the `tests/conftest.py` fixtures (`upstream`, `proxy`, `free_port`, `rule`) and the demo/test tokens; no external services or real tokens.
-- Run them only through the runner: `bash .agent/run.sh uv run pytest tests/test_<area>.py -q`, and the full gate `bash .agent/run.sh bash .agent/check.sh`.
+- Suites run fully offline against local listeners: reuse the helpers in `tests/test_v2_proxy.py` (`upstream`, `running`, `get`, `rule`, `pool_port`) and `tests/test_v2_procman.py` (`run_dir`, `make_data`); there is no `conftest.py`, so import them as `tests/test_v2_ui.py` does. No external services and no tokens.
+- UI page tests are Node tests in `tests/js/*.test.mjs` with the fake DOM in `tests/js/fakedom.mjs`; run them on the host with `node --test tests/js/*.test.mjs`.
+- Run Python tests only through the runner: `bash .agent/run.sh uv run pytest tests/test_<area>.py -q`, and the full gate `bash .agent/run.sh bash .agent/check.sh`.
 - Where this skill says "HTTP replay mocks" or `responses`/`respx`, prefer real local sockets: this project verifies real TCP behavior (resets, timeouts, framing).
 
 ## Owner & Output Paths (`qa` agent)

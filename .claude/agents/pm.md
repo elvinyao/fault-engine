@@ -47,7 +47,7 @@ Your writable paths are strictly limited to `PLAN.md`, `docs/plan.md`, `docs/pla
 3. **Human Escalation Queue (升级清单)**
    - List ONLY items that require a human decision:
      - Any snapshot or recorded-fixture change
-     - Any `feat:` / `fix:` PR, legacy bug fix scheduling, or admin security change (token, Host/Origin guard, loopback publishing)
+     - Any `feat:` / `fix:` PR, legacy bug fix scheduling, or UI security change (Host/Origin guard, loopback binding and publishing)
      - New/modified ADRs (`Proposed` -> `Accepted`)
      - Shadow-diff allowlist entries
      - Cutover, feature-flag flip, or legacy code deletion

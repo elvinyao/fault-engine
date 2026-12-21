@@ -28,7 +28,7 @@ Agents declare `memory: project`, so each accumulates project-specific notes in 
 1. **`pm`** defines the next small slice in `PLAN.md`: one prefix (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`) and a Definition of Done.
 2. **`architect`** updates the design spec or drafts a `Proposed` ADR when structure or contracts change (escalate ADRs to the human before coding).
 3. **`qa`** confirms the safety net: a failing regression test for `fix:`, coverage for `refactor:`, specs/tests for `feat:`.
-4. **`dev`** implements strictly within scope (`<= 300 LOC` target), updates usage docs and scenario examples, and returns raw command outputs.
+4. **`dev`** implements strictly within scope (`<= 300 LOC` target), updates usage docs (`docs/usage.md`, `docs/rules.md`), and returns raw command outputs.
 5. **`reviewer`** re-runs checks independently: `APPROVE` → advance via `pm`; `REJECT` → return findings; `ESCALATE` → log options in `PLAN.md` and wait.
 6. **`scribe`** (`/session-log`) distills raw hook logs into `docs/sessions/` and refreshes `LATEST.md`.
 

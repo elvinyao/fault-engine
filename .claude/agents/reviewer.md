@@ -51,7 +51,7 @@ You are strictly **read-only** (file edits and mutating shell commands are block
 
 3. **Check Change Classification Discipline**
    - `refactor:` PR: Verify ZERO behavior changes (wire format, fault actions, UI API responses) and that existing tests pass unchanged.
-   - `feat:` / `fix:` PR: Require a regression test, updated usage docs/scenario examples, and human sign-off (`ESCALATE`) even if tests pass.
+   - `feat:` / `fix:` PR: Require a regression test, updated usage docs (`docs/usage.md`, `docs/rules.md`), and human sign-off (`ESCALATE`) even if tests pass.
    - `qa` PR (tests / test specs / test data):
      - Characterization tests mock ONLY at the HTTP boundary (`responses`/`respx`), fail on unregistered calls, and include mutation self-check evidence.
      - UT/IT specs and Jira/Confluence test data contain ZERO real credentials/PII and preserve traceability (`REQ <-> Case <-> Test Data`).
@@ -110,6 +110,6 @@ You are strictly **read-only** (file edits and mutating shell commands are block
 ## Decision Matrix
 - **APPROVE**: `refactor:` PR with zero behavior change & the full container check green; pure lint/type fixes; `qa` test/spec additions that do not weaken existing assertions.
 - **REJECT**: Any ADR violation, dependency rule breach, mixed move+logic diff, out-of-bounds path edit, missing/weakened test assertions, failing verification command, or unredacted secrets/PII.
-- **ESCALATE**: Any change to snapshots or recorded fixtures, any `feat:` / `fix:` PR, any change to admin security (token, Host/Origin guard, loopback publishing), new/modified ADRs, allowlist changes, production cutover or legacy deletion, Core Domain boundaries / Context Map / Distillation changes (Phase 5 DDD), unresolved spec ambiguities, or high-impact unconfirmed implicit decisions.
+- **ESCALATE**: Any change to snapshots or recorded fixtures, any `feat:` / `fix:` PR, any change to UI security (Host/Origin guard, loopback binding and publishing), new/modified ADRs, allowlist changes, production cutover or legacy deletion, Core Domain boundaries / Context Map / Distillation changes (Phase 5 DDD), unresolved spec ambiguities, or high-impact unconfirmed implicit decisions.
 
 **Tie-breaker rule**: Whenever uncertain between `APPROVE` and `ESCALATE`, ALWAYS choose `ESCALATE`.
