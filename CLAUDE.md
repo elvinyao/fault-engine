@@ -1,4 +1,4 @@
-# mitmdump-devtest — Claude Code Workspace
+# Fault Engine — Claude Code Workspace
 
 @AGENTS.md
 
