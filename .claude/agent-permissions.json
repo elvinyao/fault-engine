@@ -1,5 +1,5 @@
 {
-  "description": "Single source of truth for multi-agent path boundaries and automated verification hooks, adapted to the mitmdump-devtest layout. The main session is not restricted.",
+  "description": "Single source of truth for multi-agent path boundaries and automated verification hooks, adapted to the Fault Engine layout. The main session is not restricted.",
   "protected_paths": [
     "**/__snapshots__/**",
     ".env",

@@ -4,7 +4,7 @@
 
 ## 1. Project Overview
 
-- **Project**: mitmdump-devtest — standard `mitmdump` with a fault-injection add-on and a web UI, for development testing (see `README.md`, `AGENTS.md`, `docs/specs/2026-12-12-devtest-v2-design.md`).
+- **Project**: Fault Engine — standard `mitmdump` with a fault-injection add-on and a web UI, for development testing (see `README.md`, `AGENTS.md`, `docs/specs/2026-12-12-devtest-v2-design.md`).
 - **Primary Owner (Human)**: repository owner.
 - **Workflow**: `/slice-workflow` with conventional prefixes (`.claude/rules/10-change-classification.md`); all Python commands via `bash .agent/run.sh`.
 

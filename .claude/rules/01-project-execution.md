@@ -1,4 +1,4 @@
-# Project Execution Rules (mitmdump-devtest)
+# Project Execution Rules (Fault Engine)
 
 `AGENTS.md` is the authoritative project guide; where any agent, skill or template text conflicts with it, `AGENTS.md` wins.
 

@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-mitmdump-devtest runs standard `mitmdump` with a fault-injection add-on, managed by a small web UI. The design is `docs/specs/2026-12-12-devtest-v2-design.md`.
+Fault Engine runs standard `mitmdump` with a fault-injection add-on, managed by a small web UI. The design is `docs/specs/2026-12-12-devtest-v2-design.md`.
 
 - `src/devtest/`: rule model and loading (`model.py`, `loader.py`), compiled plans (`plan.py`), decisions (`engine.py`), request and response changes (`effects.py`), mitmproxy internals (`mitm_compat.py`), the add-on (`addon.py`), request log (`reqlog.py`), verify, the mitmdump command line (`launch.py`), process manager (`procman.py`), CLI, and `ui/` (aiohttp API and plain JavaScript pages in `ui/static/`).
 - `src/devtest/presets/`: profile templates and built-in snippets. `src/devtest/v1/`: the v1 config reader, used only by `devtest migrate`.
