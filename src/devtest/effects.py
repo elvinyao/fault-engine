@@ -62,8 +62,12 @@ def decoded_body(message: http.Message, limit: int | None = None) -> bytes | Non
         return None
     if limit is None:
         return message.get_content(strict=False)
-    size = limit + 1
-    encoding = message.headers.get("content-encoding", "").strip().lower()
+    return _decode(raw, message.headers.get("content-encoding", ""), limit + 1)
+
+
+def _decode(raw: bytes, encoding: str, size: int) -> bytes:
+    """At most ``size`` decoded bytes; ``raw`` may be only the start of a body."""
+    encoding = encoding.strip().lower()
     try:
         if encoding in ("gzip", "x-gzip"):
             body = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, size)
@@ -87,6 +91,28 @@ def decoded_body(message: http.Message, limit: int | None = None) -> bytes | Non
     except (zlib.error, brotli.error, zstandard.ZstdError):
         body = raw
     return body[:size]
+
+
+class StreamedBody:
+    """Passes a response body through unchanged (``response.stream``) and keeps its start for
+    the request log."""
+
+    SLACK = 4096  # room for the encoding's own overhead, so ``limit`` decoded bytes fit
+
+    def __init__(self, limit: int):
+        self.size = 0
+        self._head = bytearray()
+        self._keep = limit + self.SLACK
+
+    def __call__(self, chunk: bytes) -> bytes:
+        self.size += len(chunk)
+        if len(self._head) < self._keep:
+            self._head += chunk[: self._keep - len(self._head)]
+        return chunk
+
+    def decoded(self, response: http.Response, limit: int) -> bytes:
+        encoding = response.headers.get("content-encoding", "")
+        return _decode(bytes(self._head), encoding, limit + 1)
 
 
 def _headers(fields: Iterable[tuple[bytes, bytes]]) -> dict[str, list[str]]:

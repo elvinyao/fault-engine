@@ -716,6 +716,141 @@ async def test_an_invalid_profile_stops_mitmdump_at_startup(tmp_path):
     assert b"devtest profile is invalid" in output and b"modes" in output
 
 
+async def test_a_client_that_gives_up_first_is_logged_at_once(tmp_path, upstream):
+    rules = (
+        "rules:\n"
+        + rule("hang", "[{action: timeout, seconds: 20}]", "    match: {path: /hang}\n")
+        + rule("wait", "[{action: delay_before, seconds: 20}]", "    match: {path: /wait}\n")
+        + rule("late", "[{action: delay_after, seconds: 20}]", "    match: {path: /ok}\n")
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+
+        async def give_up(path: str) -> None:
+            _, writer = await asyncio.open_connection("127.0.0.1", proxy.reverse)
+            writer.write(raw("GET", path))
+            await asyncio.sleep(0.4)
+            writer.close()
+
+        for path in ("/hang", "/wait", "/ok"):
+            await give_up(path)
+        assert (await get(proxy, "/hang")).status == 200  # the retry
+        # A retry sent at once may be logged first: the add-on notices a client that left on
+        # its next poll. Readers order entries by when each request started.
+        lines = sorted(await proxy.wait_for_requests(4), key=lambda line: line["ts"])
+        assert [line["url"].rsplit("/", 1)[-1] for line in lines] == ["hang", "wait", "ok", "hang"]
+        hang, wait, late, retry = lines
+        assert (hang["outcome"], hang["client_left"]) == ("timeout", True)
+        assert (wait["outcome"], wait["client_left"]) == ("client_closed", True)
+        assert (late["outcome"], late["client_left"]) == ("client_closed", True)
+        assert retry["outcome"] == "response" and "client_left" not in retry
+        assert all(300 <= line["duration_ms"] < 3000 for line in lines[:3])
+        assert upstream.calls == ["/ok", "/hang"]  # nothing is sent for a client that left
+        await asyncio.sleep(0.3)
+        assert len(proxy.requests()) == 4, "a line was written twice"
+        assert "Traceback" not in proxy.log_text()
+
+
+async def test_responses_no_rule_can_change_are_passed_on_as_they_arrive(tmp_path):
+    release = asyncio.Event()
+
+    async def events(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write("data: 一\n\n".encode())
+        await release.wait()
+        await response.write(b"data: 2\n\n")
+        return response
+
+    app = web.Application()
+    app.router.add_get("/{tail:.*}", events)
+    runner = web.AppRunner(app, shutdown_timeout=0.1)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    upstream = Upstream(f"http://127.0.0.1:{runner.addresses[0][1]}")
+    rules = (
+        "rules:\n"
+        + rule("cut", "[{action: malform, kind: empty}]", "    match: {path: /cut}\n" + ALWAYS)
+        + rule(
+            "after",
+            "[{action: respond, status: 500}]",
+            "    phase: response\n    match: {path: /after, response: {body: {contains: '2'}}}\n"
+            + ALWAYS,
+        )
+    )
+    try:
+        async with running(tmp_path, upstream, rules) as proxy:
+            url = f"http://127.0.0.1:{proxy.reverse}"
+            async with aiohttp.ClientSession() as client:
+                async with client.get(url + "/events") as response:
+                    first = await asyncio.wait_for(response.content.readuntil(b"\n\n"), 5)
+                    assert first == "data: 一\n\n".encode()
+                    assert proxy.requests() == []  # logged when it ends
+                    release.set()
+                    assert await response.content.read() == b"data: 2\n\n"
+                release.clear()
+                # A client that leaves an endless stream has not run into an error.
+                left = await client.get(url + "/left")
+                await asyncio.wait_for(left.content.readuntil(b"\n\n"), 5)
+                left.close()
+                await proxy.wait_for_requests(2)
+                release.set()
+                # Rules that change the response, or have to read it first, still get it whole.
+                async with client.get(url + "/cut") as response:
+                    assert await response.read() == b""
+                async with client.get(url + "/after") as response:
+                    assert response.status == 500
+            streamed, gone, cut, after = await proxy.wait_for_requests(4)
+            assert (streamed["outcome"], streamed["status"]) == ("response", 200)
+            assert (
+                streamed["resp_body"] == "data: 一\n\ndata: 2\n\n" and streamed["resp_bytes"] == 20
+            )
+            assert streamed["skipped"] == [] and streamed["upstream_status"] == 200
+            assert (gone["outcome"], gone["resp_body"]) == ("client_closed", "data: 一\n\n")
+            assert cut["actions"] == ["malform"] and cut["resp_bytes"] == 0
+            assert after["rule"] == "after" and after["upstream_status"] == 200
+            assert "Traceback" not in proxy.log_text()
+    finally:
+        release.set()
+        await runner.cleanup()
+
+
+async def test_a_path_that_is_not_utf8_is_logged(tmp_path, upstream):
+    rules = "rules:\n" + rule("any", "[{action: respond, status: 200}]", ALWAYS)
+    async with running(tmp_path, upstream, rules) as proxy:
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy.reverse)
+        writer.write(b"GET /caf\xe9 HTTP/1.1\r\nHost: a\r\n\r\n")
+        assert (await read_response(reader, 10)).status == 200
+        writer.close()
+        (line,) = await proxy.wait_for_requests(1)
+        assert line["url"].endswith("/caf%E9") and line["status"] == 200
+
+
+@pytest.mark.parametrize("tls", [False, True])
+async def test_slow_body_leaves_the_response_head_alone(tmp_path, upstream, tls):
+    rules = "rules:\n" + rule(
+        "slow",
+        "[{actions: [{action: set_header, name: X-Pad, value: '"
+        + "p" * 2000
+        + "'}, {action: slow_body, bytes_per_second: 400}]}]",
+        "    match: {path: /bytes}\n" + ALWAYS,
+    )
+    async with running(tmp_path, upstream, rules) as proxy:
+        if tls:
+            origin = upstream.tls_url.removeprefix("https://")
+            slow = await send(
+                proxy.forward,
+                raw("GET", "/bytes?n=200", host=origin),
+                connect=origin,
+                cafile=proxy.confdir / "mitmproxy-ca-cert.pem",
+            )
+        else:
+            slow = await send(proxy.reverse, raw("GET", "/bytes?n=200"))
+        assert slow.writer is not None
+        slow.writer.close()
+        assert len(slow.headers["x-pad"]) == 2000 and slow.first_byte < 0.5  # 5 s at that rate
+        assert len(slow.body) == 200 and 0.4 <= slow.elapsed < 2
+
+
 async def test_request_log_and_control_socket(tmp_path, upstream):
     rules = (
         "rules:\n"

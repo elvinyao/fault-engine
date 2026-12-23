@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from mitmproxy import ctx, exceptions, http
+from mitmproxy.connection import ConnectionState
 
 from devtest import effects, mitm_compat, reqlog
 from devtest.bodymatch import BODY_MATCH_LIMIT
@@ -45,6 +46,8 @@ logger = logging.getLogger("devtest")
 
 DEFAULT_RELOAD_MS = 500
 MIN_RELOAD_MS = 50
+# How soon a wait notices that its client has left.
+CLIENT_POLL_SECONDS = 0.05
 
 Signature = tuple[tuple[str, int, int, int] | tuple[str], ...]
 
@@ -62,6 +65,8 @@ class FlowState:
     skipped: list[str] = field(default_factory=list)
     reset_sent: bool | None = None
     upstream_status: int | None = None
+    client_left: bool = False  # the client closed its side before the fault was over
+    streamed: effects.StreamedBody | None = None  # the response is passed on as it arrives
     logged: bool = False
 
 
@@ -385,8 +390,12 @@ class DevtestAddon:
         state = FlowState(view, decision, plan.version, time.monotonic())
         self.flows[flow] = state
         chosen = decision.effects
-        if chosen.delay_before:
-            await asyncio.sleep(chosen.delay_before)
+        if chosen.delay_before and not await self._wait(flow, state, chosen.delay_before):
+            state.applied = True
+            self._log(flow, state, "client_closed")
+            if flow.killable:
+                flow.kill()
+            return
         effects.apply_headers(flow.request.headers, chosen.request_headers)
         terminal = chosen.terminal if chosen.terminal_phase == "request" else None
         if terminal is None:
@@ -397,7 +406,9 @@ class DevtestAddon:
         elif isinstance(terminal, Redirect):
             flow.response = effects.redirect(terminal, flow.request)
         elif isinstance(terminal, Timeout):
-            await asyncio.sleep(terminal.seconds)
+            # Logged when the client gives up too, not only once the full time has passed: the
+            # client got its timeout, and its retries must not be logged before it.
+            await self._wait(flow, state, terminal.seconds)
             state.applied = True
             self._log(flow, state, "timeout")
             if flow.killable:
@@ -406,11 +417,51 @@ class DevtestAddon:
             state.applied = True
             self._disconnect(flow, state, terminal)
 
+    @staticmethod
+    async def _wait(flow: http.HTTPFlow, state: FlowState, seconds: float) -> bool:
+        """Wait ``seconds``; False as soon as the client has closed its side.
+
+        mitmproxy takes a client's FIN as "not interested any more" too, but tells the flow
+        only after the hook that is waiting here returns.
+        """
+        deadline = time.monotonic() + seconds
+        while not (left := _client_left(flow)):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(remaining, CLIENT_POLL_SECONDS))
+        state.client_left = left
+        return not left
+
+    def responseheaders(self, flow: http.HTTPFlow) -> None:
+        """Pass a response on as it arrives when no rule can change it, so that event streams
+        and slow downloads behave as they do without the proxy."""
+        state = self.flows.get(flow)
+        response = flow.response
+        if state is None or response is None or state.applied or not state.upstream_called:
+            return
+        if response.stream or not effects.has_body(flow.request, response):
+            return
+        if ctx.options.body_size_limit:
+            return  # mitmproxy applies the limit only to whole bodies
+        decision = state.decision
+        if decision.effects.touches_response or any(
+            rule.may_match_response(state.request) for rule in decision.plan.response_rules
+        ):
+            return
+        assert self.requests is not None
+        state.upstream_status = response.status_code
+        state.streamed = effects.StreamedBody(self.requests.options.body_limit)
+        response.stream = state.streamed
+
     async def response(self, flow: http.HTTPFlow) -> None:
         state = self.flows.get(flow)
         if state is None or state.applied or flow.response is None:
             return
         state.applied = True
+        if state.streamed is not None:
+            self._log(flow, state, "response")
+            return
         if flow.response.stream:
             state.skipped.append("response:streamed")
             self._log(flow, state, "response")
@@ -451,8 +502,9 @@ class DevtestAddon:
                 if present:
                     notes.skip(name, "no_body")
             truncate = None
-        if chosen.delay_after:
-            await asyncio.sleep(chosen.delay_after)
+        if chosen.delay_after and not await self._wait(flow, state, chosen.delay_after):
+            self._log(flow, state, "client_closed")
+            return
         slow = chosen.slow_body if effects.has_body(flow.request, response) else None
         close = truncate is not None and truncate.mode == "close"
         if slow is not None or close:
@@ -476,7 +528,7 @@ class DevtestAddon:
     def error(self, flow: http.HTTPFlow) -> None:
         state = self.flows.get(flow)
         if state is not None and not state.logged:
-            self._log(flow, state, "error")
+            self._log(flow, state, "client_closed" if _client_left(flow) else "error")
 
     def _disconnect(self, flow: http.HTTPFlow, state: FlowState, action: Disconnect) -> None:
         if action.mode == "reset":
@@ -534,14 +586,25 @@ class DevtestAddon:
         }
         if outcome == "error" and flow.error is not None:
             entry["error"] = flow.error.msg
+        if state.client_left:
+            entry["client_left"] = True
         entry["req_headers"] = reqlog.headers_for_log(_latin1(request.headers.fields))
         entry["req_body"] = reqlog.body_for_log(effects.decoded_body(request, limit), limit)
         entry["req_bytes"] = len(request.raw_content or b"")
         if response is not None:
             entry["resp_headers"] = reqlog.headers_for_log(_latin1(response.headers.fields))
-            entry["resp_body"] = reqlog.body_for_log(effects.decoded_body(response, limit), limit)
-            entry["resp_bytes"] = len(response.raw_content or b"")
+            if state.streamed is not None:
+                body, size = state.streamed.decoded(response, limit), state.streamed.size
+            else:
+                body = effects.decoded_body(response, limit)
+                size = len(response.raw_content or b"")
+            entry["resp_body"] = reqlog.body_for_log(body, limit)
+            entry["resp_bytes"] = size
         return entry
+
+
+def _client_left(flow: http.HTTPFlow) -> bool:
+    return not flow.client_conn.state & ConnectionState.CAN_READ
 
 
 def _latin1(fields: Any) -> list[tuple[str, str]]:

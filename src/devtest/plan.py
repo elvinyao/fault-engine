@@ -185,6 +185,10 @@ class CompiledRule:
                 best = failed
         return best or []
 
+    def may_match_response(self, request: Request) -> bool:
+        """Whether some response to ``request`` could match this rule."""
+        return any(not match.request_failures(request) for match in self.matches)
+
     def step(self, position: int) -> tuple[int, Step] | None:
         """The step at a 1-based sequence position, or None for passthrough."""
         index = position - 1
