@@ -114,3 +114,12 @@ def test_profile_options_drop_headers_or_bodies(tmp_path):
     log.close()
     lines = [json.loads(x) for x in (tmp_path / "requests.log").read_text().splitlines()]
     assert lines == [{"a": 1}, {"a": 2, "req_body": "x"}]
+
+
+def test_a_url_that_is_not_utf8_is_logged_with_its_bytes_escaped(tmp_path):
+    log = reqlog.RequestLog(tmp_path, LogOptions())
+    raw = "/日本".encode("shift_jis").decode("utf-8", "surrogateescape")
+    log.write({"url": f"http://a{raw}", "note": "日本 \ud800"})
+    log.close()
+    (line,) = (tmp_path / "requests.log").read_text(encoding="utf-8").splitlines()
+    assert json.loads(line) == {"url": "http://a/%93%FA%96{", "note": "日本 \ud800"}

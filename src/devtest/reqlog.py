@@ -26,6 +26,8 @@ BACKUP_COUNT = 10
 SENSITIVE_HEADERS = frozenset({"authorization", "cookie", "set-cookie", "proxy-authorization"})
 MASK_KEEP = 6
 BASE64_PREFIX = "base64:"
+# A byte of a request line that is not UTF-8, as mitmproxy hands it over.
+RAW_BYTE = re.compile("[\udc80-\udcff]")
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 REQUESTS_FILE = "requests.log"
 MITMDUMP_FILE = "mitmdump.log"
@@ -64,6 +66,13 @@ def body_for_log(body: bytes | None, limit: int) -> str | None:
     if text is None or text.startswith(BASE64_PREFIX) or CONTROL.search(text):
         return BASE64_PREFIX + base64.b64encode(head).decode("ascii")
     return text
+
+
+def writable(text: str) -> str:
+    """``text`` as UTF-8 can hold it: a raw byte (a path in Shift_JIS, say) is written as
+    ``%93``, so the request is never lost from the log."""
+    text = RAW_BYTE.sub(lambda m: f"%{ord(m.group()) - 0xDC00:02X}", text)
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def hit_for_log(hit: Hit) -> dict[str, Any]:
@@ -129,7 +138,7 @@ class RequestLog:
             entry.pop("req_body", None)
             entry.pop("resp_body", None)
         line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"), default=str)
-        self._logger.info(line)
+        self._logger.info("%s", writable(line))
 
     def close(self) -> None:
         self._logger.removeHandler(self._handler)
