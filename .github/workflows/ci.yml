@@ -1,0 +1,55 @@
+# The checks of AGENTS.md on every push and pull request.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python checks and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # The same runner and script as on a developer's machine.
+      - run: bash .agent/run.sh bash .agent/check.sh
+
+  ui:
+    name: UI tests (Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/js/*.test.mjs
+
+  image:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start it as README.md says
+        run: |
+          mkdir -p data
+          sudo chown 1000 data
+          docker compose up --build --detach
+      - name: Send a request through the built-in demo proxy
+        run: |
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8000/
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8000/api/demo/start
+          curl -fsS http://127.0.0.1:18001/demo/orders | grep demo-001
+      - name: Container log
+        if: failure()
+        run: docker compose logs

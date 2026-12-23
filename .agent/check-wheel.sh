@@ -9,7 +9,7 @@ PROJECT_VERSION="$(python -c 'import tomllib; print(tomllib.load(open("pyproject
 uv export --locked --no-dev --no-emit-project --no-hashes --quiet \
   --output-file "$WHEEL_CHECK_ROOT/requirements.txt"
 uv venv --quiet --python /usr/local/bin/python "$WHEEL_CHECK_ROOT/venv"
-uv pip install --quiet --offline --python "$WHEEL_CHECK_ROOT/venv/bin/python" \
+uv pip install --quiet --python "$WHEEL_CHECK_ROOT/venv/bin/python" \
   --constraint "$WHEEL_CHECK_ROOT/requirements.txt" \
   "$PROJECT_ROOT/dist/mitmdump_devtest-${PROJECT_VERSION}-py3-none-any.whl"
 # Running outside the checkout ensures imports come from the installed wheel.
