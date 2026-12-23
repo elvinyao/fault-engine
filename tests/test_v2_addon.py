@@ -332,6 +332,26 @@ async def test_paced_writer_close_after_sends_the_whole_burst_first(eager):
         loop.set_task_factory(None)
 
 
+async def test_paced_writer_sends_the_head_at_once_and_paces_only_the_body():
+    inner = FakeWriter()
+    done = []
+    paced = mitm_compat.PacedWriter(
+        cast(Any, inner),
+        bytes_per_second=100,
+        first_byte_delay=0.0,
+        close_after=False,
+        on_done=done.append,
+    )
+    start = inner.loop.time()
+    paced.write(b"h" * 1000)  # 10 s at the body's rate
+    paced.write(b"b" * 30)
+    while not done:
+        await asyncio.sleep(0.01)
+    assert inner.chunks[0][1] == b"h" * 1000 and inner.chunks[0][0] - start < 0.1
+    assert inner.data() == b"h" * 1000 + b"b" * 30
+    assert 0.25 <= inner.chunks[-1][0] - start < 1.0
+
+
 async def test_paced_writer_defers_eof_and_close_until_sent():
     inner = FakeWriter()
     done = []
@@ -384,11 +404,12 @@ async def test_paced_writer_cuts_off_a_client_that_stops_reading(monkeypatch):
         close_after=False,
         on_done=done.append,
     )
+    paced.write(b"head")
     paced.write(b"x" * 500)
     while not done:
         await asyncio.sleep(0.01)
     paced.write(b"late")
-    assert inner.aborted and inner.data() == b"x" * 100 and paced.is_closing()
+    assert inner.aborted and inner.data() == b"head" and paced.is_closing()
     assert done == [False]  # not delivered
 
 

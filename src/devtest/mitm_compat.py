@@ -94,8 +94,10 @@ class PacedWriter:
 
     mitmproxy writes an HTTP/1 response in one synchronous burst; the burst is sealed on the
     next loop turn. Its bytes are sent after ``first_byte_delay``, at ``bytes_per_second``
-    when set, and the connection is closed afterwards when ``close_after`` is set. Anything
-    written later (the next response on a keep-alive connection) passes through unpaced.
+    when set, and the connection is closed afterwards when ``close_after`` is set. The rate
+    applies to the body: mitmproxy writes the response head first and on its own (also under
+    TLS, one record for one write), and that write goes out whole. Anything written later (the
+    next response on a keep-alive connection) passes through unpaced.
     """
 
     def __init__(
@@ -187,29 +189,41 @@ class PacedWriter:
             self._finish()
 
     async def _send(self) -> None:
-        burst = bytearray()
+        writes: list[bytes] = []
         while self._queue and self._queue[0][0]:
-            burst += self._queue.popleft()[1]
+            writes.append(self._queue.popleft()[1])
         if self._bps is None:
-            self._inner.write(bytes(burst))
+            self._inner.write(b"".join(writes))
             self._delivered = not self._inner.is_closing()
             return
+        head, body = writes[0], b"".join(writes[1:])
+        if self._inner.is_closing():
+            return
+        self._inner.write(head)
+        if not await self._drained():
+            return
         step = max(1, self._bps // CHUNKS_PER_SECOND)
-        for start in range(0, len(burst), step):
+        for start in range(0, len(body), step):
+            chunk = body[start : start + step]
+            await asyncio.sleep(len(chunk) / self._bps)
             if self._inner.is_closing():
                 return
-            if start:
-                await asyncio.sleep(step / self._bps)
-            self._inner.write(bytes(burst[start : start + step]))
-            try:
-                await asyncio.wait_for(self._inner.drain(), STALL_SECONDS)
-            except TimeoutError:
-                logger.warning("paced_client_stalled seconds=%s; closing", STALL_SECONDS)
-                self._closed_by_us = True
-                self._queue.clear()
-                self._inner.transport.abort()
+            self._inner.write(chunk)
+            if not await self._drained():
                 return
         self._delivered = not self._inner.is_closing()
+
+    async def _drained(self) -> bool:
+        """Wait for the client to take what was written; cut it off when it stops reading."""
+        try:
+            await asyncio.wait_for(self._inner.drain(), STALL_SECONDS)
+        except TimeoutError:
+            logger.warning("paced_client_stalled seconds=%s; closing", STALL_SECONDS)
+            self._closed_by_us = True
+            self._queue.clear()
+            self._inner.transport.abort()
+            return False
+        return True
 
     def _finish(self) -> None:
         self._on_done(self._delivered)
