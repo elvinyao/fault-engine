@@ -178,6 +178,36 @@ async def test_templates_and_creating_profiles(ui):
     assert names == ["a", "orders"]
 
 
+async def test_a_new_profile_does_not_take_over_old_rules_unasked(ui):
+    new = {"template": "reverse-single", "name": "x", "origins": ["http://up:1"]}
+    await ui.call("POST", "/api/profiles", new, status=201)
+    empty = await ui.call("GET", "/api/rulesets/x")
+    text = "version: 2\nrules:\n  - id: old\n    sequence: [{action: respond, status: 503}]\n"
+    await ui.call("PUT", "/api/rulesets/x", {"text": text, "version": empty["version"]})
+
+    async def delete(name: str) -> None:
+        profile = await ui.call("GET", f"/api/profiles/{name}")
+        await ui.call("DELETE", f"/api/profiles/{name}", {"version": profile["version"]})
+
+    await delete("x")
+    asked = await ui.call("POST", "/api/profiles", new, status=409)
+    assert asked["existing_rules"] == 1
+    await ui.call("GET", "/api/profiles/x", status=404)
+    fresh = await ui.call("POST", "/api/profiles", {**new, "rules": "new"}, status=201)
+    assert (fresh["ruleset"], fresh["ruleset_existed"]) == ("x-2", False)
+    assert (await ui.call("GET", "/api/profiles/x"))["data"]["rulesets"] == ["x-2"]
+    assert (await ui.call("GET", "/api/rulesets/x"))["text"] == text  # nothing is lost
+    await delete("x")
+    kept = await ui.call("POST", "/api/profiles", {**new, "rules": "keep"}, status=201)
+    assert (kept["ruleset"], kept["ruleset_existed"]) == ("x", True)
+    await ui.call("POST", "/api/profiles", {**new, "name": "y", "rules": "?"}, status=400)
+    # A profile without rules has nothing to take over; an unreadable ruleset still asks.
+    await delete("x")
+    (ui.data.rules / "x.yaml").write_text("rules: [\n")
+    assert (await ui.call("POST", "/api/profiles", new, status=409))["existing_rules"] is None
+    await ui.call("POST", "/api/profiles", {**new, "template": "log-only"}, status=201)
+
+
 async def test_profile_edit_check_and_delete(ui):
     profile = await ui.call("GET", "/api/profiles/a")
     assert profile["problems"] == []
@@ -721,6 +751,11 @@ async def test_restart_needed_only_for_ports_origins_and_arguments(ui, upstream)
     data["modes"] = [dict(data["modes"][0], port=pool_port())]
     saved = await ui.call("PUT", "/api/profiles/a", {"data": data, "version": saved["version"]})
     assert saved["restart_needed"] is True
+    # The list says so too, with the ports that answer until then.
+    (listed,) = await ui.call("GET", "/api/profiles")
+    assert listed["restart_needed"] is True and listed["modes"] == data["modes"]
+    assert [mode["port"] for mode in listed["running_modes"]] == listed["status"]["ports"]
+    assert listed["running_modes"] != listed["modes"]
     # A snippet save reloads the running profiles.
     main = await ui.call("GET", "/api/rulesets/main")
     rules = RULES.replace("{action: respond, status: 503}", "{use: action/mine}")
@@ -739,6 +774,8 @@ async def test_restart_needed_only_for_ports_origins_and_arguments(ui, upstream)
     state = await ui.call("GET", "/api/profiles/a/state?rule=nope")
     assert state["counters_total"] == 0
     await ui.call("POST", "/api/profiles/a/stop")
+    (listed,) = await ui.call("GET", "/api/profiles")
+    assert listed["restart_needed"] is False and listed["running_modes"] is None
 
 
 def write_log(path: Path, entries: list[dict[str, Any]]) -> None:

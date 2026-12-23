@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
+from typing import Literal
 
 from devtest import yamlio
 from devtest.loader import DataDir, parse_profile
@@ -66,17 +67,46 @@ def _write_new(path: Path, text: str) -> None:
         os.unlink(tmp)
 
 
+def leftover_rules(data: DataDir, template: str, name: str) -> int | None:
+    """How many rules a new profile ``name`` would take over from a ruleset that is already
+    there (its last owner may have been deleted); 0 for none, None when it does not load."""
+    if (
+        not NAME.fullmatch(name)
+        or template not in TEMPLATES
+        or not load_template(template).rulesets
+    ):
+        return 0
+    if not data.ruleset_path(name).exists():
+        return 0
+    try:
+        return len(data.load_ruleset(name).rules)
+    except (ConfigError, OSError):
+        return None
+
+
+def _free_ruleset(data: DataDir, name: str) -> str:
+    """``name``, or ``name-2``, ``name-3``… when a ruleset of that name exists."""
+    candidate, n = name, 2
+    while data.ruleset_path(candidate).exists():
+        candidate = f"{name[:58]}-{n}"
+        n += 1
+    return candidate
+
+
 def create_profile(
     data: DataDir,
     template: str,
     name: str,
     *,
     origins: Sequence[str] = (),
+    rules: Literal["keep", "new"] = "keep",
 ) -> Created:
     """Write ``profiles/<name>.yaml`` from a template.
 
     ``origins`` replace the template's reverse origins in order. Each port keeps the
     template's number when no other profile uses it, else takes the lowest free pool port.
+    A ruleset of the same name is used as it is (``rules="keep"``) or left alone for a new,
+    empty one with a free name (``"new"``).
     """
     if not NAME.fullmatch(name):
         raise ValueError("profile names use letters, digits, _ . - (up to 64)")
@@ -98,13 +128,14 @@ def create_profile(
                 raise ValueError("no free port left in 18000-18099")
         taken.add(mode["port"])
     doc["name"] = name
-    doc["rulesets"] = [name] if profile.rulesets else []
+    ruleset_name = _free_ruleset(data, name) if rules == "new" else name
+    doc["rulesets"] = [ruleset_name] if profile.rulesets else []
     checked = Profile.model_validate(doc)  # origins given by the caller are checked here
     data.profiles.mkdir(parents=True, exist_ok=True)
     ruleset: Path | None = None
     existed = False
     if checked.rulesets:
-        ruleset = data.ruleset_path(name)
+        ruleset = data.ruleset_path(ruleset_name)
         existed = ruleset.exists()
         if not existed:
             data.rules.mkdir(parents=True, exist_ok=True)

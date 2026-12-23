@@ -338,6 +338,19 @@ export function resultLabel(result) {
   return ({ timeout: t("超时"), reset: t("断开"), closed: t("断开"), client_closed: t("客户端已断开"), error: t("出错") })[result] || String(result);
 }
 
+// Newest first by when each request started. A request is logged when it ends, so one that
+// hung comes after the retry that followed it.
+export function newestFirst(entries) {
+  return [...entries].sort((a, b) => (Date.parse(b.ts) || 0) - (Date.parse(a.ts) || 0));
+}
+
+// The modes a proxy answers on now: those it was started with while it runs, whatever has
+// been saved since; else those of its file.
+export function liveModes(profile) {
+  const live = ["running", "starting", "stopping"].includes(profile.status?.state);
+  return (live && profile.running_modes) || profile.modes;
+}
+
 // The longest prefix of ``path`` that ``known`` holds: where to show a problem.
 export function closestPath(path, known) {
   for (let n = path.length; n >= 0; n--) {

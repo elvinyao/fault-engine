@@ -39,7 +39,13 @@ from devtest.loader import (
 )
 from devtest.model import NAME, Profile, ReverseMode
 from devtest.procman import ProcessError, ProcessManager
-from devtest.templates import TEMPLATES, create_profile, load_template, templates_dir
+from devtest.templates import (
+    TEMPLATES,
+    create_profile,
+    leftover_rules,
+    load_template,
+    templates_dir,
+)
 from devtest.ui.store import Conflict, Invalid, NotFound, Store, problem_json, version_of
 from devtest.ui.tail import Follower, last_lines
 from devtest.yamlio import FILE_BYTE_LIMIT, ConfigError
@@ -224,6 +230,22 @@ def _command(request: web.Request, name: str) -> str | None:
     return shell_line(argv)
 
 
+def _running(request: web.Request, name: str, saved: Profile | None) -> dict[str, Any]:
+    """What the process runs with, when there is one, and whether the saved file differs.
+
+    The add-on reloads rulesets and log settings itself; ports, origins and mitmdump
+    arguments are fixed when mitmdump starts.
+    """
+    launched = request.app[KEY_PROCS].launched(name)
+    if launched is None:
+        return {"running_modes": None, "restart_needed": False}
+    return {
+        "running_modes": launched.model_dump(mode="json")["modes"],
+        "restart_needed": saved is not None
+        and (launched.modes, launched.mitmdump_args) != (saved.modes, saved.mitmdump_args),
+    }
+
+
 async def list_profiles(request: web.Request) -> web.Response:
     store, procs = request.app[KEY_STORE], request.app[KEY_PROCS]
     out = []
@@ -236,6 +258,7 @@ async def list_profiles(request: web.Request) -> web.Response:
                 "rulesets": profile.rulesets if profile else [],
                 "status": procs.status(name).to_dict(),
                 "command": _command(request, name),
+                **_running(request, name, profile),
             }
         )
     return _json(out)
@@ -266,26 +289,29 @@ async def put_profile(request: web.Request) -> web.Response:
     body = await _body(request, {"text", "data", "version"})
     version = request.app[KEY_STORE].save_profile(name, _text_of(body), _version(body))
     logger.info("saved profile %s", name)
-    # The add-on reloads rulesets and log settings itself; ports, origins and mitmdump
-    # arguments are fixed when mitmdump starts.
-    launched = request.app[KEY_PROCS].launched(name)
-    restart = False
-    if launched is not None:
-        saved = request.app[KEY_DATA].load_profile(name)
-        restart = (launched.modes, launched.mitmdump_args) != (saved.modes, saved.mitmdump_args)
-    return _json({"version": version, "restart_needed": restart})
+    running = _running(request, name, request.app[KEY_DATA].load_profile(name))
+    return _json({"version": version, "restart_needed": running["restart_needed"]})
 
 
 async def create_from_template(request: web.Request) -> web.Response:
-    body = await _body(request, {"template", "name", "origins"})
+    body = await _body(request, {"template", "name", "origins", "rules"})
     template, name = body.get("template"), body.get("name")
     origins = body.get("origins", [])
     if not isinstance(template, str) or not isinstance(name, str):
         raise BadRequest("template and name are required strings")
     if not isinstance(origins, list) or not all(isinstance(o, str) for o in origins):
         raise BadRequest("origins must be a list of strings")
+    rules = body.get("rules")
+    if rules not in (None, "keep", "new"):
+        raise BadRequest("rules must be keep or new")
+    data = request.app[KEY_DATA]
+    if rules is None and NAME.fullmatch(name) and not data.profile_path(name).exists():
+        # Rules left by an earlier profile of this name would start to act unasked.
+        left = leftover_rules(data, template, name)
+        if left != 0:
+            return _error(409, f"ruleset {name} already holds rules", existing_rules=left)
     try:
-        created = create_profile(request.app[KEY_DATA], template, name, origins=origins)
+        created = create_profile(data, template, name, origins=origins, rules=rules or "keep")
     except FileExistsError as exc:
         raise Conflict(str(exc)) from None
     except ValueError as exc:  # pydantic's ValidationError is one too

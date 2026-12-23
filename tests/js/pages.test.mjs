@@ -57,6 +57,7 @@ const ENTRY = {
 const PROBLEM = { file: "rules/main.yaml", path: ["rules", 0, "sequence", 0, "status"], line: 9, message: "status must be 100-599" };
 
 let profileState = "running";
+let profileMore = {}; // more fields of profile a in the list
 let putRuleset = [];
 let rulesetText = RULESET_TEXT;
 let rulesetData = RULESET;
@@ -88,10 +89,12 @@ function answer(method, url) {
   const key = `${method} ${path}`;
   switch (key) {
     case "GET /api/profiles":
-      return [200, [{ name: "a", valid: true, modes: [{ reverse: "http://up", port: 18001 }], rulesets: ["main"], status: { ...STATUS, state: profileState }, command: "mitmdump --mode reverse:http://up@18001" }]];
+      return [200, [{ name: "a", valid: true, modes: [{ reverse: "http://up", port: 18001 }], rulesets: ["main"], status: { ...STATUS, state: profileState }, command: "mitmdump --mode reverse:http://up@18001", ...profileMore }]];
     case "GET /api/profiles/a":
       return [200, { name: "a", text: "name: a\n", version: "v1", data: { name: "a" }, profile: {}, problems: [], status: STATUS, command: "mitmdump" }];
     case "PUT /api/profiles/a":
+      // Saved with another port: the process still answers on the one it started with.
+      profileMore = { modes: [{ reverse: "http://up", port: 18077 }], running_modes: [{ reverse: "http://up", port: 18001 }], restart_needed: true };
       return [200, { version: "v2", restart_needed: true }];
     case "POST /api/profiles/a/stop":
       profileState = "stopped";
@@ -215,10 +218,17 @@ test("profiles: a row per profile, connection, details, save, stop and a failed 
   await settle();
   const put = env.calls.findLast((c) => c.method === "PUT");
   assert.deepEqual(put.body, { text: "name: a\nmodes: []\n", version: "v1" });
-  assert.ok(main().querySelector(".warn-text"), "restart icon after a change that needs one");
+  await open("#/requests");
+  await open("#/profiles"); // the mark and the address do not depend on the open editor
+  assert.equal(main().querySelector(".row-head .warn-text").getAttribute("title"), "需重启");
+  assert.match(main().querySelector(".row-head .ports").textContent, /18001/);
+  assert.match(main().querySelector(".connection .command").textContent, /127\.0\.0\.1:18001/);
 
   byText("button", "停止").click();
   await settle();
+  assert.equal(main().querySelector(".row-head .warn-text"), null, "nothing runs: nothing to restart");
+  assert.match(main().querySelector(".connection .command").textContent, /127\.0\.0\.1:18077/);
+  profileMore = {};
   assert.ok(env.calls.some((c) => c.url === "/api/profiles/a/stop"));
   byText("button", "启动").click();
   await settle();
@@ -265,6 +275,42 @@ test("profiles: new proxy offers three ways to connect, with a default name", as
   await settle();
   post = env.calls.findLast((c) => c.method === "POST" && c.url === "/api/profiles");
   assert.deepEqual(post.body, { template: "forward-http", name: "forward", origins: [] });
+});
+
+test("profiles: a new proxy asks before it takes over rules an earlier one left", async () => {
+  answerOverride = (method, url, body) =>
+    method === "POST" && url === "/api/profiles" && !body.rules
+      ? [409, { error: "ruleset b already holds rules", existing_rules: 2 }]
+      : answer(method, url, body);
+  const posts = () => env.calls.filter((c) => c.method === "POST" && c.url === "/api/profiles");
+  try {
+    for (const [choice, rules] of [["沿用这些规则", "keep"], ["从空规则开始", "new"]]) {
+      await open("#/profiles");
+      byText("button", "新建代理").click();
+      await settle();
+      const form = main().querySelector("form.create");
+      const leftover = form.querySelector(".leftover");
+      assert.ok(leftover.hidden);
+      const name = form.querySelector('input[aria-label="代理名称"]');
+      change(form.querySelector("textarea"), "http://127.0.0.1:9000");
+      change(name, "b", "input");
+      form.dispatchEvent(new Event("submit"));
+      await settle();
+      assert.ok(!leftover.hidden);
+      assert.match(leftover.textContent, /同名的规则列表里还有 2 条规则/);
+      change(name, "c", "input");
+      assert.ok(leftover.hidden, "the question was about the other name");
+      change(name, "b", "input");
+      form.dispatchEvent(new Event("submit"));
+      await settle();
+      byText("button", choice).click();
+      await settle();
+      assert.deepEqual(posts().at(-1).body, { template: "reverse-single", name: "b", origins: ["http://127.0.0.1:9000"], rules });
+      assert.equal(main().querySelector("form.create"), null);
+    }
+  } finally {
+    answerOverride = null;
+  }
 });
 
 test("workspace keeps a selected profile in browser storage and scopes the journal", async () => {
@@ -989,6 +1035,23 @@ test("requests: a scene follows sentence-sized edits made in the advanced editor
   } finally {
     rulesetData = RULESET;
   }
+});
+
+test("requests: a round lists requests in the order they started, not the order they ended", async () => {
+  await sceneFromFixture();
+  const [events] = FakeEventSource.open("/api/events");
+  const start = Date.now() + 10;
+  const entry = (id, ms, more) => JSON.stringify({ ...ENTRY, id, ts: new Date(start + ms).toISOString(), rule: "retry-1", ...more });
+  // Two 503s, then the upstream's answer; the last one ended first.
+  events.emit("request", entry("third", 2000, { rule: null, actions: [], hits: [], status: 200 }));
+  events.emit("request", entry("first", 0, {}));
+  events.emit("request", entry("second", 1000, {}));
+  await batch();
+  assert.deepEqual(all("table.requests td.status").map((td) => td.textContent), ["200", "503", "503"], "newest first");
+  assert.deepEqual(all(".round-steps li .state").map((s) => s.textContent), ["✓", "✓", "✓"]);
+  events.emit("request", entry("hung", 3000, { actions: ["timeout"], status: null, outcome: "timeout", client_left: true }));
+  await batch();
+  assert.equal(all("table.requests td.status")[0].getAttribute("title"), "超时 · 客户端先断开");
 });
 
 test("requests: a round starts when the proxy reset the counters, not on the browser clock", async () => {

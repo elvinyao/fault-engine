@@ -16,6 +16,8 @@ import {
   sceneText,
   expectedOf,
   nextOf,
+  newestFirst,
+  liveModes,
   upgradeRun,
   resultLabel,
   injectedOf,
@@ -287,7 +289,7 @@ async function profilesPage(main, life) {
   let profiles = [];
   const open = new Set();
   const errors = new Map(); // name -> {error, output}: the last start that failed
-  // name -> {text, version, problems, dirty, restart, saving} or {loading: true}; kept
+  // name -> {text, version, problems, dirty, saving} or {loading: true}; kept
   // across re-renders so a status change never resets what is being typed.
   const editors = new Map();
   const editorBoxes = new Map(); // name -> the editor's element, drawn once per load
@@ -413,7 +415,8 @@ async function profilesPage(main, life) {
     return [
       dot(state),
       h("strong", {}, p.name),
-      h("span", { class: "ports" }, p.modes.map((m) => `:${m.port}`).join("  ")),
+      h("span", { class: "ports" }, liveModes(p).map((m) => `:${m.port}`).join("  ")),
+      live && p.restart_needed ? h("span", { class: "warn-text", title: t("需重启") }, "⟳") : null,
       state === "exited" ? h("span", { class: "bad-text" }, STATE_TEXT.exited) : null,
       p.valid ? null : h("span", { class: "bad-text", title: t("代理的 YAML 有错误") }, "⚠"),
       spacer(),
@@ -440,7 +443,7 @@ async function profilesPage(main, life) {
     }
     // How to connect: for the current profile, and for any row opened from the list.
     if (p.name !== selectedProfile && !isOpen) return out;
-    for (const mode of p.modes) {
+    for (const mode of liveModes(p)) {
       const forward = "forward" in mode;
       const endpoint = `http://127.0.0.1:${mode.port}`;
       // The CA from this UI as the browser reaches it: its port need not be 8000 (--port).
@@ -489,7 +492,6 @@ async function profilesPage(main, life) {
       h(
         "div",
         { class: "bar" },
-        editor.restart ? h("span", { class: "warn-text", title: t("需重启") }, "⟳") : null,
         spacer(),
         h("button", { class: "danger", onclick: () => remove(name) }, t("删除")),
         save,
@@ -507,7 +509,7 @@ async function profilesPage(main, life) {
       editorBoxes.get(name)?.replaceChildren(h("p", { class: "muted" }, t("读取失败，收起后重试")));
       return failed(result);
     }
-    editors.set(name, { text: result.data.text, version: result.data.version, problems: result.data.problems, dirty: false, restart: false, saving: false });
+    editors.set(name, { text: result.data.text, version: result.data.version, problems: result.data.problems, dirty: false, saving: false });
     drawEditor(name);
   }
 
@@ -537,7 +539,7 @@ async function profilesPage(main, life) {
       return failed(result);
     }
     // Text typed while the save was on its way stays unsaved.
-    Object.assign(editor, { version: result.data.version, problems: [], dirty: editor.text !== sent, restart: result.data.restart_needed });
+    Object.assign(editor, { version: result.data.version, problems: [], dirty: editor.text !== sent });
     drawEditor(name);
     notice(t("已保存"), "ok");
     load();
@@ -576,8 +578,6 @@ async function profilesPage(main, life) {
       errors.set(p.name, { error, output: data.output || "" });
       open.add(p.name);
     } else {
-      const editor = editors.get(p.name);
-      if (editor) editor.restart = false;
       drawEditor(p.name);
     }
     load();
@@ -598,6 +598,7 @@ async function profilesPage(main, life) {
     const refresh = () => {
       const guess = newProxyPlan(kind, origins.value, "", profiles.map((p) => p.name));
       name.placeholder = guess.name || t("名称");
+      leftover.hidden = true; // asked about another name or kind
     };
     const pick = (value) => {
       kind = value;
@@ -616,15 +617,28 @@ async function profilesPage(main, life) {
     choices.append(...NEW_PROXY_KINDS.map((k) => h("button", { type: "button", "data-kind": k.kind, role: "radio", onclick: () => pick(k.kind) },
       h("span", {}, k.label), flow(...FLOWS[k.kind]))));
     origins.addEventListener("input", refresh);
-    const submit = async (event) => {
-      event.preventDefault();
+    // Rules an earlier proxy of this name left behind: use them, or start with none?
+    const leftover = h("div", { class: "field leftover", hidden: true });
+    name.addEventListener("input", () => (leftover.hidden = true));
+    const askLeftover = (count) => {
+      replace(leftover,
+        h("span", { class: "k" }, count === null ? t("同名的规则列表里还有规则") : t("同名的规则列表里还有 {0} 条规则", count)),
+        h("div", { class: "bar" },
+          h("button", { type: "button", onclick: () => submit(null, "keep") }, t("沿用这些规则")),
+          h("button", { type: "button", onclick: () => submit(null, "new") }, t("从空规则开始"))));
+      leftover.hidden = false;
+      leftover.querySelector("button").focus();
+    };
+    const submit = async (event, rules) => {
+      event?.preventDefault();
       const chosen = plan();
       if (chosen.error) {
         if (!originsBox.hidden) origins.focus();
         return notice(chosen.error);
       }
-      const result = await api("POST", "/api/profiles", { template: chosen.template, name: chosen.name, origins: chosen.origins });
+      const result = await api("POST", "/api/profiles", { template: chosen.template, name: chosen.name, origins: chosen.origins, ...(rules ? { rules } : {}) });
       if (life.ended) return;
+      if (result.status === 409 && result.data.existing_rules !== undefined) return askLeftover(result.data.existing_rules);
       if (!result.ok) return failed(result);
       selectedProfile = result.data.name;
       storage.write("profile", selectedProfile);
@@ -642,6 +656,7 @@ async function profilesPage(main, life) {
         originsBox,
 
         h("label", { class: "field" }, h("span", { class: "k" }, t("名称")), name),
+        leftover,
         h("div", { class: "bar" }, spacer(), h("button", { type: "button", onclick: () => showCreate(false) }, t("取消")), h("button", { class: "primary", type: "submit" }, t("创建"))),
       ),
     );
@@ -1680,7 +1695,8 @@ async function requestsPage(main, life) {
 
   // Examples (usage): the curl to run and what it prints; "use" fills the sentence with it.
   function examplesPanel() {
-    const mode = profile.modes.find((m) => !("forward" in m)) || profile.modes[0];
+    const modes = liveModes(profile);
+    const mode = modes.find((m) => !("forward" in m)) || modes[0];
     const path = demo ? DEMO_PATH : "/get";
     return h("section", { class: "examples" },
       h("h2", {}, t("例子")),
@@ -2041,7 +2057,7 @@ async function requestsPage(main, life) {
     const shown = new Set(rows.map((e) => e.id));
     const fresh = entries.filter((e) => !e.id || !shown.has(e.id));
     if (fresh.some(inRun)) verdict = null;
-    rows = [...fresh.reverse(), ...rows].slice(0, MAX_ROWS);
+    rows = newestFirst([...fresh.reverse(), ...rows]).slice(0, MAX_ROWS);
     scheduleRender();
   }
 
@@ -2091,7 +2107,7 @@ async function requestsPage(main, life) {
     if (Number.isInteger(result)) {
       return h("td", { class: `status ${result >= 500 ? "bad" : result >= 400 ? "warn" : "ok"}` }, String(result));
     }
-    return h("td", { class: "status bad", title: resultLabel(entry.outcome) }, t("无响应"));
+    return h("td", { class: "status bad", title: [resultLabel(entry.outcome), entry.client_left ? t("客户端先断开") : ""].filter(Boolean).join(" · ") }, t("无响应"));
   }
 
   function injectedCell(entry) {

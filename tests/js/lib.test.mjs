@@ -17,6 +17,7 @@ import {
   sceneRule,
   sceneText,
   expectedOf,
+  liveModes,
   nextOf,
   upgradeRun,
   newProxyPlan,
@@ -221,4 +222,12 @@ test("newProxyPlan: picks the template, checks the addresses and names the proxy
   assert.deepEqual(newProxyPlan("record", "https://a.test"), { template: "log-only", origins: ["https://a.test"], name: "a.test-record" });
   assert.match(newProxyPlan("record", "https://a.test\nhttps://b.test").error, /只能填 1 个/);
   assert.deepEqual(newProxyPlan("forward", "ignored", "", ["forward"]), { template: "forward-http", origins: [], name: "forward-2" });
+});
+
+test("liveModes: a running proxy answers where it was started, not where its file says", () => {
+  const modes = [{ port: 18077 }];
+  const running_modes = [{ port: 18001 }];
+  assert.equal(liveModes({ modes, running_modes, status: { state: "running" } }), running_modes);
+  assert.equal(liveModes({ modes, running_modes, status: { state: "exited" } }), modes);
+  assert.equal(liveModes({ modes, running_modes: null, status: { state: "running" } }), modes);
 });
