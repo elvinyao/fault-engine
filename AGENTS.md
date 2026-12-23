@@ -35,12 +35,13 @@ Use Python 3.12, four-space indentation, type annotations, and Ruff's 100-charac
 - Request phase (spec §3.3): every matching enabled rule counts, and the first terminal action (`respond`, `redirect`, `timeout`, `disconnect`) wins. `passthrough` is not terminal: once a rule's sequence passes requests through, a later matching rule still answers.
 - Each request log entry names in `rule` the rule whose terminal action won (else the first triggered rule), puts that terminal action first in `actions`, and lists in `shadowed` the rules whose terminal action lost.
 - The request page's scene sentence rewrites only a rule that `sceneOf` (`ui/static/lib.js`) reads back in full; a rule refined on the rules page is never overwritten. A new scene rule goes first in its list.
+- A request log line is written when its request ends, or when its client leaves during an injected wait (`client_left`); readers order entries by `ts`, never by position. A response that no rule can change is streamed (`responseheaders` in `addon.py`), so a new response-changing action must count in `Mod.changes_response`.
 - A retry round starts at the `at` that the control socket's `POST /reset` returns (`{removed, at}`): the proxy's clock in the request log's `ts` format, not the browser's. Retesting resets every scope of the scene's rule.
 - The built-in demo is the `devtest-demo` proxy in front of the UI's own `/demo/orders`; it is accepted over either loopback family (`127.0.0.1` or `[::1]`) on the UI's port.
 
 ## Testing Guidelines
 
-Use pytest and pytest-asyncio (automatic asyncio mode). Name files `test_<area>.py` and functions `test_<behavior>`. Add regression tests for behavior changes. Preserve real TCP reset assertions (`ECONNRESET`, errno 104) and upstream-call checks. Coverage includes branches and subprocesses; no minimum percentage is enforced. Run the full check and the Node tests before submitting.
+Use pytest and pytest-asyncio (automatic asyncio mode). Name files `test_<area>.py` and functions `test_<behavior>`. Add regression tests for behavior changes. Preserve real TCP reset assertions (`ECONNRESET`, errno 104) and upstream-call checks. Coverage includes branches and subprocesses; no minimum percentage is enforced. Run the full check and the Node tests before submitting; `.github/workflows/ci.yml` runs both, and the image, on every push.
 
 - For a `fix:`, show that the regression test fails without the fix (for example `git stash push -- src`, run it, `git stash pop`) and passes with it.
 - The runner has no Node, so the Node-backed checks in `tests/test_v2_ui_static.py` are skipped there; `node --test tests/js/*.test.mjs` on the host is the UI's real test run.

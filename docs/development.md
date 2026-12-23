@@ -59,6 +59,8 @@ node --test tests/js/*.test.mjs
 
 `tests/js/fakedom.mjs` 是一个很小的假 DOM，`pages.test.mjs` 用它驱动七个页面，包括保存时继续编辑、并发刷新这类竞态。
 
+每次推送和每个 PR 都会在 GitHub Actions 里跑这些检查（`.github/workflows/ci.yml`）：上面的完整检查、Node 测试，以及构建镜像并经演示代理发一个请求。
+
 测试约定：
 
 - 文件名 `test_<区域>.py`，函数名 `test_<行为>`。行为改动要加回归测试。
@@ -75,4 +77,4 @@ docker compose build          # 或 docker build -t mitmdump-devtest .
 
 ## 升级 mitmproxy
 
-版本锁定在 12.2.3。升级时先看 `mitm_compat.py` 顶部列出的内部结构是否还在，再跑 `tests/test_v2_proxy.py`（真正起 mitmdump 测慢发、截断、RST），最后跑完整检查。
+版本锁定在 12.2.3。升级时先看 `mitm_compat.py` 顶部列出的内部结构是否还在，以及响应头是否仍然单独写一次（慢发靠它只对正文限速），再跑 `tests/test_v2_proxy.py`（真正起 mitmdump 测慢发、截断、RST），最后跑完整检查。

@@ -99,12 +99,12 @@ sequence:
 | `set_header` | 修饰 | `name`、`value`、`target: response`（默认）或 `request`（仅请求阶段） |
 | `remove_header` | 修饰 | `name`、`target` |
 | `patch_json` | 修饰 | `remove: [$.a]`、`set: {$.b: 1}`、`retype: {$.c: string}` |
-| `slow_body` | 修饰 | `bytes_per_second`、`first_byte_delay` |
+| `slow_body` | 修饰 | `bytes_per_second`、`first_byte_delay`。只对正文限速，响应头立刻发出（设了 `first_byte_delay` 时等这么久再发） |
 | `truncate` | 修饰 | `after_bytes` 或 `after_percent`；`mode: close`（发到一半断开，默认）或 `length_mismatch`（声明的长度大于实际，连接不断） |
 | `malform` | 修饰 | `kind: invalid_json`、`empty` 或 `wrong_content_type`（可配 `content_type`） |
 | `respond` | 终结 | `status`（200–599）、`headers`、`body` / `json_body` / `body_base64` 三选一 |
 | `redirect` | 终结，仅请求阶段 | `status`（301/302/303/307/308）、`location` 或 `loop: true`（指回自己） |
-| `timeout` | 终结，仅请求阶段 | `seconds`：挂起这么久后断开 |
+| `timeout` | 终结，仅请求阶段 | `seconds`：挂起这么久后断开；客户端先断开时立刻结束 |
 | `disconnect` | 终结 | `mode: reset`（真正的 TCP RST，默认）或 `close` |
 
 请求阶段的 `respond` 不访问上游；响应阶段的 `respond` 是上游已经执行后替换响应。终结动作是 `timeout` 或 `disconnect` 时没有响应，响应类修饰都不生效；是 `redirect` 时改响应体的修饰不生效。没生效的修饰会写进日志和 `devtest explain` 的结果。
