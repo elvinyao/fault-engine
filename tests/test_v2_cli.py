@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from devtest import verify
 from devtest.loader import DataDir
 from devtest.plan import compile_plan
 
@@ -372,6 +373,60 @@ def test_verify_waits_for_requests_still_running(tmp_path: Path):
     quick = run("verify", logs, "--count", "7", "--wait", "0.3")
     assert quick.returncode == 1
     assert run("verify", logs, "--count", "7", "--wait", "nan").returncode == 2
+
+
+def test_verify_an_interval_alone_needs_two_requests(tmp_path: Path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "requests.log").write_text("")
+    check = ("verify", logs, "--min-interval", "0.5")
+    none = run(*check)
+    assert none.returncode == 1 and json.loads(none.stdout)["failures"] == ["min_interval"]
+    (logs / "requests.log").write_text(entry("2026-12-12T03:00:00.000Z", "a", 503) + "\n")
+    assert run(*check).returncode == 1
+    # One request is what was asked for: there is no interval that could be too short.
+    assert run(*check, "--count", "1").returncode == 0
+
+
+def test_verify_wait_notices_one_request_too_many(tmp_path: Path):
+    logs = write_log(tmp_path / "logs")
+    env = {k: v for k, v in os.environ.items() if k != "DEVTEST_DATA"}
+
+    def late(count: int, *args: str) -> tuple[int, dict]:
+        """verify starts while the log holds what it wants; another request comes after."""
+        process = subprocess.Popen(
+            [sys.executable, "-m", "devtest", "verify", str(logs), "--count", str(count), *args],
+            stdout=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        time.sleep(1.5)
+        with (logs / "requests.log").open("a") as stream:
+            stream.write(entry("2026-12-12T03:00:09.000Z", f"late-{count}", 200) + "\n")
+        out, _ = process.communicate(timeout=30)
+        return process.returncode, json.loads(out)
+
+    code, report = late(5, "--wait", "3")
+    assert code == 1 and report["actual"]["count"] == 6
+    # No request expected: the whole of --wait is watched, whatever --settle says.
+    code, report = late(0, "--path", "/orders", "--since", "2026-12-12T03:00:08Z", "--wait", "3")
+    assert code == 1 and report["failures"] == ["count"]
+    assert run("verify", logs, "--count", "5", "--settle", "-1").returncode == 2
+
+
+def test_verify_settling_decides_when_a_repeated_check_ends():
+    def result(matched: bool, count: int = 3) -> dict:
+        return {"matched": matched, "actual": {"count": count}}
+
+    settling = verify.Settling(wait=10, settle=1, now=0)
+    assert not settling.done(result(False), 0)
+    assert not settling.done(result(True), 2)
+    assert not settling.done(result(False), 2.5)  # one more came: start over
+    assert not settling.done(result(True), 9.5) and settling.done(result(True), 10.5)
+    assert verify.Settling(wait=10, settle=1, now=0).done(result(False), 10)
+    assert verify.Settling(wait=0, settle=0, now=0).done(result(True), 0)
+    none = verify.Settling(wait=10, settle=0, now=0)
+    assert not none.done(result(True, 0), 9) and none.done(result(True, 0), 10)
 
 
 def test_verify_scope_matches_the_engine_key_for_any_value():

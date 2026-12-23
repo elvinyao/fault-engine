@@ -27,6 +27,8 @@ from devtest.model import NAME, TOKEN, ForwardMode, Profile, ReverseMode, header
 from devtest.plan import Request, Response, compile_plan
 from devtest.yamlio import ConfigError, Problem
 
+VERIFY_POLL = 0.1
+DEFAULT_SETTLE = 3.0  # with verify --wait
 SECTIONS = ("rules", "profiles", "snippets")
 
 
@@ -308,7 +310,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
     statuses = verify.parse_statuses(args.statuses) if args.statuses is not None else None
     if not math.isfinite(args.wait) or args.wait < 0:
         raise UsageError("wait must be a nonnegative number of seconds")
-    deadline = time.monotonic() + args.wait
+    settle = args.settle if args.settle is not None else (DEFAULT_SETTLE if args.wait else 0.0)
+    if not math.isfinite(settle) or settle < 0:
+        raise UsageError("settle must be a nonnegative number of seconds")
+    settling = verify.Settling(args.wait, settle, time.monotonic())
     while True:
         # A request is logged when it ends, so one still running is not there yet.
         result = verify.verify(
@@ -322,9 +327,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
             path=args.path,
             since=args.since,
         )
-        if result["matched"] or time.monotonic() >= deadline:
+        if settling.done(result, time.monotonic()):
             break
-        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+        time.sleep(VERIFY_POLL)
     print(json.dumps(result, indent=2))
     return 0 if result["matched"] else 1
 
@@ -482,6 +487,12 @@ def parser() -> argparse.ArgumentParser:
         type=float,
         default=0.0,
         help="seconds to keep reading until it matches (requests are logged when they end)",
+    )
+    verify.add_argument(
+        "--settle",
+        type=float,
+        help="seconds a match must hold, to catch one request too many "
+        f"(default: {DEFAULT_SETTLE:g} with --wait, else 0)",
     )
     verify.set_defaults(run=cmd_verify)
 

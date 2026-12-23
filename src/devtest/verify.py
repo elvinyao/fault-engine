@@ -218,6 +218,30 @@ def result_of(entry: dict[str, Any]) -> int | str | None:
     return outcome if isinstance(outcome, str) else None
 
 
+class Settling:
+    """Decides when a check that is repeated for up to ``wait`` seconds has its answer.
+
+    A match counts only once it has held for ``settle`` seconds, so a request that comes just
+    after the expected ones (one retry too many) is not missed. Expecting no request at all
+    can only be confirmed by watching for the whole of ``wait``.
+    """
+
+    def __init__(self, wait: float, settle: float, now: float):
+        self._deadline = now + wait
+        self._settle = settle
+        self._since: float | None = None
+
+    def done(self, result: dict[str, Any], now: float) -> bool:
+        if not result["matched"]:
+            self._since = None
+            return now >= self._deadline
+        if self._since is None:
+            self._since = now
+        if result["actual"]["count"] == 0 and now < self._deadline:
+            return False
+        return now - self._since >= self._settle
+
+
 def verify(
     log: LogRead,
     *,
@@ -264,8 +288,11 @@ def verify(
         failures.append("count")
     if statuses is not None and actual != statuses:
         failures.append("statuses")
-    if min_interval is not None and any(
-        gap < min_interval - INTERVAL_TOLERANCE for gap in intervals
+    # With nothing else asked for, fewer than two requests leave no interval to check: that is
+    # a client that never retried (or never called), not one that waited long enough.
+    unchecked = expected_count is None and not intervals
+    if min_interval is not None and (
+        unchecked or any(gap < min_interval - INTERVAL_TOLERANCE for gap in intervals)
     ):
         failures.append("min_interval")
     return {
