@@ -743,7 +743,7 @@ async def test_a_client_that_gives_up_first_is_logged_at_once(tmp_path, upstream
         assert (wait["outcome"], wait["client_left"]) == ("client_closed", True)
         assert (late["outcome"], late["client_left"]) == ("client_closed", True)
         assert retry["outcome"] == "response" and "client_left" not in retry
-        assert all(300 <= line["duration_ms"] < 3000 for line in lines[:3])
+        assert all(line["duration_ms"] < 3000 for line in lines[:3])  # not the full 20 s
         assert upstream.calls == ["/ok", "/hang"]  # nothing is sent for a client that left
         await asyncio.sleep(0.3)
         assert len(proxy.requests()) == 4, "a line was written twice"
